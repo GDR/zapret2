@@ -43,6 +43,18 @@
               cp ip2net $out/bin/
             '';
           };
+
+          go-blockcheck = pkgs.buildGoModule {
+            pname = "go-blockcheck";
+            version = "0.1.0";
+            src = ./go-blockcheck;
+            vendorHash = "sha256-M8fI92jMhJFYOP6ycj3sNOY3G/vL+yI7jA/Bz5NsbAU=";
+            env.CGO_ENABLED = 0;
+            subPackages = [ "cmd/blockcheck2" ];
+            postInstall = ''
+              mv $out/bin/blockcheck2 $out/bin/go-blockcheck
+            '';
+          };
         } // pkgs.lib.optionalAttrs isLinux {
           nfqws2 = pkgs.stdenv.mkDerivation {
             pname = "nfqws2";
@@ -95,6 +107,22 @@
 
             exec "${pkgs.bash}/bin/bash" "${self}/blockcheck2.sh" "$@"
           '';
+
+          # Wrapped Go blockcheck2 with Linux runtime deps wired in
+          blockcheck2-go = pkgs.writeShellScriptBin "blockcheck2-go" ''
+            export PATH="${pkgs.lib.makeBinPath [
+              self.packages.${system}.nfqws2
+              pkgs.curl
+              pkgs.nftables
+              pkgs.iptables
+              pkgs.coreutils
+            ]}:$PATH"
+
+            export ZAPRET_BASE="${self}"
+            export NFQWS2="${self.packages.${system}.nfqws2}/bin/nfqws2"
+
+            exec "${self.packages.${system}.go-blockcheck}/bin/go-blockcheck" "$@"
+          '';
         };
 
         devShells.default = pkgs.mkShell {
@@ -102,6 +130,7 @@
 
           buildInputs = [
             pkgs.gnumake
+            pkgs.go
             pkgs.zlib
             pkgs.luajit
           ] ++ pkgs.lib.optionals isLinux [
@@ -109,8 +138,9 @@
             pkgs.libnfnetlink
             pkgs.libmnl
 
-            # Runtime deps for blockcheck2.sh
+            # Runtime deps for blockcheck2.sh and go-blockcheck
             pkgs.curl
+            pkgs.nftables
             pkgs.iptables
             pkgs.nmap          # ncat
             pkgs.bind.host     # host/nslookup
@@ -119,8 +149,10 @@
 
           shellHook = ''
             echo "zapret2 dev shell"
-            echo "  Build:  make           (builds nfqws2, mdig, ip2net)"
+            echo "  Build:  make               (builds nfqws2, mdig, ip2net)"
+            echo "  Build:  make go-blockcheck (builds Go blockcheck2)"
             echo "  Run:    sudo ./blockcheck2.sh"
+            echo "  Run:    sudo ./binaries/my/go-blockcheck"
           '';
         };
       });

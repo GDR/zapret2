@@ -58,3 +58,7 @@ clean:
 	for dir in $(DIRS); do \
 		$(MAKE) -C "$$dir" clean; \
 	done
+
+go-blockcheck:
+	@mkdir -p "$(TGT)"
+	cd go-blockcheck && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "../$(TGT)/go-blockcheck" ./cmd/blockcheck2

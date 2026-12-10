@@ -12,3 +12,4 @@ ipset/zapret-ip*.gz
 ipset/zapret-hosts*.txt
 ipset/zapret-hosts*.gz
 .vscode/
+blockcheck2-results/

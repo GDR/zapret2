@@ -24,36 +24,50 @@ var (
 	}
 )
 
-// RunStandard executes all 13 blockcheck2.d/standard modules in exact order.
-func RunStandard(ctx context.Context, rc *RunContext) {
-	switch rc.Target.Kind {
+// standardModules returns the blockcheck2.d/standard modules for a target kind in exact order.
+func standardModules(kind probe.TestKind) []module {
+	switch kind {
 	case probe.KindHTTP:
-		rc.RunModule(ctx, "standard/10-http-basic", mod10HTTPBasic)
-		rc.RunModule(ctx, "standard/15-misc", mod15Misc)
-		rc.RunModule(ctx, "standard/17-oob", mod17OOB)
-		rc.RunModule(ctx, "standard/20-multi", mod20Multi)
-		rc.RunModule(ctx, "standard/23-seqovl", mod23Seqovl)
-		rc.RunModule(ctx, "standard/24-syndata", mod24Syndata)
-		rc.RunModule(ctx, "standard/25-fake", mod25Fake)
-		rc.RunModule(ctx, "standard/30-faked", mod30Faked)
-		rc.RunModule(ctx, "standard/35-hostfake", mod35Hostfake)
-		rc.RunModule(ctx, "standard/50-fake-multi", mod50FakeMulti)
-		rc.RunModule(ctx, "standard/55-fake-faked", mod55FakeFaked)
-		rc.RunModule(ctx, "standard/60-fake-hostfake", mod60FakeHostfake)
+		return []module{
+			{"standard/10-http-basic", mod10HTTPBasic},
+			{"standard/15-misc", mod15Misc},
+			{"standard/17-oob", mod17OOB},
+			{"standard/20-multi", mod20Multi},
+			{"standard/23-seqovl", mod23Seqovl},
+			{"standard/24-syndata", mod24Syndata},
+			{"standard/25-fake", mod25Fake},
+			{"standard/30-faked", mod30Faked},
+			{"standard/35-hostfake", mod35Hostfake},
+			{"standard/50-fake-multi", mod50FakeMulti},
+			{"standard/55-fake-faked", mod55FakeFaked},
+			{"standard/60-fake-hostfake", mod60FakeHostfake},
+		}
 	case probe.KindHTTPSTLS12, probe.KindHTTPSTLS13:
-		rc.RunModule(ctx, "standard/15-misc", mod15Misc)
-		rc.RunModule(ctx, "standard/17-oob", mod17OOB)
-		rc.RunModule(ctx, "standard/20-multi", mod20Multi)
-		rc.RunModule(ctx, "standard/23-seqovl", mod23Seqovl)
-		rc.RunModule(ctx, "standard/24-syndata", mod24Syndata)
-		rc.RunModule(ctx, "standard/25-fake", mod25Fake)
-		rc.RunModule(ctx, "standard/30-faked", mod30Faked)
-		rc.RunModule(ctx, "standard/35-hostfake", mod35Hostfake)
-		rc.RunModule(ctx, "standard/50-fake-multi", mod50FakeMulti)
-		rc.RunModule(ctx, "standard/55-fake-faked", mod55FakeFaked)
-		rc.RunModule(ctx, "standard/60-fake-hostfake", mod60FakeHostfake)
+		return []module{
+			{"standard/15-misc", mod15Misc},
+			{"standard/17-oob", mod17OOB},
+			{"standard/20-multi", mod20Multi},
+			{"standard/23-seqovl", mod23Seqovl},
+			{"standard/24-syndata", mod24Syndata},
+			{"standard/25-fake", mod25Fake},
+			{"standard/30-faked", mod30Faked},
+			{"standard/35-hostfake", mod35Hostfake},
+			{"standard/50-fake-multi", mod50FakeMulti},
+			{"standard/55-fake-faked", mod55FakeFaked},
+			{"standard/60-fake-hostfake", mod60FakeHostfake},
+		}
 	case probe.KindHTTP3:
-		rc.RunModule(ctx, "standard/90-quic", mod90QUIC)
+		return []module{
+			{"standard/90-quic", mod90QUIC},
+		}
+	}
+	return nil
+}
+
+// RunStandard executes all blockcheck2.d/standard modules in exact order.
+func RunStandard(ctx context.Context, rc *RunContext) {
+	for _, m := range standardModules(rc.Target.Kind) {
+		rc.RunModule(ctx, m.name, m.fn)
 	}
 }
 

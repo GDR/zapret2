@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/bol-van/zapret2/go-blockcheck/internal/config"
@@ -49,9 +48,6 @@ type Pool struct {
 	Report   *report.Collector
 	Bus      *events.Bus
 	Workers  int
-
-	completed atomic.Int64
-	total     atomic.Int64
 }
 
 func NewPool(cfg *config.Config, resolver *dns.Resolver, prober probe.Prober, rep *report.Collector, bus *events.Bus, workers int) *Pool {
@@ -68,17 +64,12 @@ func NewPool(cfg *config.Config, resolver *dns.Resolver, prober probe.Prober, re
 	}
 }
 
-func (p *Pool) AddTotal(n int) {
-	p.total.Add(int64(n))
-}
-
 // RunBatch executes jobs across up to Pool.Workers isolated worker slots.
 // If stopOnFirst is true, remaining unstarted jobs in this batch are cancelled as soon as any job succeeds.
 func (p *Pool) RunBatch(ctx context.Context, target Target, jobs []Job, stopOnFirst bool) BatchResult {
 	if len(jobs) == 0 {
 		return BatchResult{}
 	}
-	p.AddTotal(len(jobs))
 
 	workers := p.Workers
 	if workers > len(jobs) {
@@ -98,9 +89,9 @@ func (p *Pool) RunBatch(ctx context.Context, target Target, jobs []Job, stopOnFi
 	close(jobCh)
 
 	var (
-		mu      sync.Mutex
-		res     BatchResult
-		wg      sync.WaitGroup
+		mu  sync.Mutex
+		res BatchResult
+		wg  sync.WaitGroup
 	)
 
 	for slot := 0; slot < workers; slot++ {
@@ -118,8 +109,6 @@ func (p *Pool) RunBatch(ctx context.Context, target Target, jobs []Job, stopOnFi
 					return
 				}
 				ok, code, msg, dur := p.runOne(batchCtx, slot, qnum, wmark, target, job)
-				doneCount := int(p.completed.Add(1))
-				totCount := int(p.total.Load())
 
 				p.Bus.Emit(events.Event{
 					Kind:       events.KindProbeResult,
@@ -133,11 +122,6 @@ func (p *Pool) RunBatch(ctx context.Context, target Target, jobs []Job, stopOnFi
 					Code:       code,
 					Message:    msg,
 					Duration:   dur,
-				})
-				p.Bus.Emit(events.Event{
-					Kind:      events.KindProgress,
-					Completed: doneCount,
-					Total:     totCount,
 				})
 
 				if ok {

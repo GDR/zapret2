@@ -1,6 +1,7 @@
 package events
 
 import (
+	"sync"
 	"time"
 
 	"github.com/bol-van/zapret2/go-blockcheck/internal/report"
@@ -54,21 +55,35 @@ type Event struct {
 	Total     int
 
 	// Summary
-	Summary  []string
-	Common   []string
-	Coverage []report.CoverageEntry
+	Summary     []string
+	Common      []string
+	Coverage    []report.CoverageEntry
 	DomainCount int
 	ScanLevel   string
-	Err      error
+	Err         error
 }
 
-// Bus is a non-blocking or buffered channel wrapper for emitting events.
+// Bus is a buffered channel wrapper for emitting events.
+// Sinks receive a copy of every event before it is queued for the UI.
 type Bus struct {
 	Ch chan Event
+
+	mu    sync.RWMutex
+	sinks []func(Event)
 }
 
 func NewBus(buf int) *Bus {
 	return &Bus{Ch: make(chan Event, buf)}
+}
+
+// AddSink registers a synchronous event observer (e.g. the result file recorder).
+func (b *Bus) AddSink(sink func(Event)) {
+	if b == nil || sink == nil {
+		return
+	}
+	b.mu.Lock()
+	b.sinks = append(b.sinks, sink)
+	b.mu.Unlock()
 }
 
 func (b *Bus) Emit(ev Event) {
@@ -76,7 +91,65 @@ func (b *Bus) Emit(ev Event) {
 		return
 	}
 	ev.Timestamp = time.Now()
+
+	b.mu.RLock()
+	sinks := make([]func(Event), len(b.sinks))
+	copy(sinks, b.sinks)
+	b.mu.RUnlock()
+	for _, sink := range sinks {
+		sink(ev)
+	}
+
 	b.Ch <- ev
+}
+
+// Progress tracks coarse-grained scan progress: completed strategy modules out of
+// the modules planned for the configured targets. The denominator is fixed before
+// the scan starts, so the bar never jumps back down or stalls at 100%.
+type Progress struct {
+	mu    sync.Mutex
+	done  int
+	total int
+	bus   *Bus
+}
+
+func NewProgress(bus *Bus) *Progress {
+	return &Progress{bus: bus}
+}
+
+// AddTotal extends the planned work (normally called once before the scan).
+func (p *Progress) AddTotal(n int) {
+	if p == nil || n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	p.total += n
+	p.mu.Unlock()
+	p.emit()
+}
+
+// Advance marks n planned steps as finished (executed or skipped).
+func (p *Progress) Advance(n int) {
+	if p == nil || n <= 0 {
+		return
+	}
+	p.mu.Lock()
+	p.done += n
+	if p.done > p.total {
+		p.done = p.total
+	}
+	p.mu.Unlock()
+	p.emit()
+}
+
+func (p *Progress) emit() {
+	if p == nil || p.bus == nil {
+		return
+	}
+	p.mu.Lock()
+	ev := Event{Kind: KindProgress, Completed: p.done, Total: p.total}
+	p.mu.Unlock()
+	p.bus.Emit(ev)
 }
 
 func (b *Bus) Info(msg string) {

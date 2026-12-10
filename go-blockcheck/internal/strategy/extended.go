@@ -9,24 +9,38 @@ import (
 	"github.com/bol-van/zapret2/go-blockcheck/internal/worker"
 )
 
+// extendedModules returns the extended strategy modules for a target kind.
+func extendedModules(kind probe.TestKind) []module {
+	switch kind {
+	case probe.KindHTTP:
+		return []module{
+			{"extended/70-ipfrag-tcp", extIPFragTCP},
+			{"extended/75-rst-teardown", extRSTTeardown},
+			{"extended/80-handshake", extHandshake},
+			{"extended/85-custom-lua", extCustomLuaTCP},
+		}
+	case probe.KindHTTPSTLS12, probe.KindHTTPSTLS13:
+		return []module{
+			{"extended/70-ipfrag-tcp", extIPFragTCP},
+			{"extended/72-fake-sni-mod", extFakeSNIMod},
+			{"extended/75-rst-teardown", extRSTTeardown},
+			{"extended/80-handshake", extHandshake},
+			{"extended/85-custom-lua", extCustomLuaTCP},
+		}
+	case probe.KindHTTP3:
+		return []module{
+			{"extended/95-quic-ext", extQUIC},
+		}
+	}
+	return nil
+}
+
 // RunExtended executes additional zapret2 strategies beyond standard/:
 // 1. Unused zapret-antidpi.lua primitives (TCP ipfrag, ipfrag_disorder, rst, synack/synack_split, udplen, QUIC badsum, rndsni/sni fakes)
 // 2. Custom Lua desync strategies from lua/zapret-antidpi-ext.lua (fin_teardown, syn_fool, win0_fake, quic_disorder_fake).
 func RunExtended(ctx context.Context, rc *RunContext) {
-	switch rc.Target.Kind {
-	case probe.KindHTTP:
-		rc.RunModule(ctx, "extended/70-ipfrag-tcp", extIPFragTCP)
-		rc.RunModule(ctx, "extended/75-rst-teardown", extRSTTeardown)
-		rc.RunModule(ctx, "extended/80-handshake", extHandshake)
-		rc.RunModule(ctx, "extended/85-custom-lua", extCustomLuaTCP)
-	case probe.KindHTTPSTLS12, probe.KindHTTPSTLS13:
-		rc.RunModule(ctx, "extended/70-ipfrag-tcp", extIPFragTCP)
-		rc.RunModule(ctx, "extended/72-fake-sni-mod", extFakeSNIMod)
-		rc.RunModule(ctx, "extended/75-rst-teardown", extRSTTeardown)
-		rc.RunModule(ctx, "extended/80-handshake", extHandshake)
-		rc.RunModule(ctx, "extended/85-custom-lua", extCustomLuaTCP)
-	case probe.KindHTTP3:
-		rc.RunModule(ctx, "extended/95-quic-ext", extQUIC)
+	for _, m := range extendedModules(rc.Target.Kind) {
+		rc.RunModule(ctx, m.name, m.fn)
 	}
 }
 

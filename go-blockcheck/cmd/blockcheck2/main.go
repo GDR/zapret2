@@ -7,14 +7,17 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
 	"github.com/bol-van/zapret2/go-blockcheck/internal/config"
 	"github.com/bol-van/zapret2/go-blockcheck/internal/events"
+	"github.com/bol-van/zapret2/go-blockcheck/internal/recorder"
 	"github.com/bol-van/zapret2/go-blockcheck/internal/runner"
 	"github.com/bol-van/zapret2/go-blockcheck/internal/ui/plain"
 	"github.com/bol-van/zapret2/go-blockcheck/internal/ui/tui"
@@ -51,6 +54,7 @@ func main() {
 		fSkipPKTWS = flag.Bool("skip-pktws", cfg.SkipPKTWS, "skip nfqws2 / firewall strategy tests")
 		fSimulate  = flag.Bool("simulate", cfg.Simulate, "simulate strategy tests without root, firewall, or network")
 		fSimRate   = flag.Int("sim-rate", cfg.SimSuccessRate, "simulated strategy success rate (0-100)")
+		fOut       = flag.String("out", "", "result file path (default: blockcheck2-results/blockcheck2-<timestamp>.log)")
 	)
 	flag.Parse()
 
@@ -135,6 +139,21 @@ func main() {
 	}()
 
 	bus := events.NewBus(256)
+
+	outPath := *fOut
+	if outPath == "" {
+		outPath = defaultResultPath()
+	}
+	rec, recErr := recorder.New(outPath)
+	if recErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: results will not be saved: %v\n", recErr)
+	} else {
+		rec.WriteHeader(cfg)
+		bus.AddSink(rec.Record)
+		fmt.Fprintf(os.Stderr, "results: %s\n", rec.Path())
+		defer rec.Close()
+	}
+
 	r := runner.New(cfg, bus)
 
 	go func() {
@@ -151,6 +170,7 @@ func main() {
 		if summaryEv != nil {
 			plain.PrintSummary(os.Stdout, *summaryEv)
 		}
+		printResultPath(rec)
 		if err != nil && err != context.Canceled {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
@@ -162,6 +182,27 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
+	printResultPath(rec)
+}
+
+func printResultPath(rec *recorder.Recorder) {
+	if rec == nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nresults saved to %s\n", rec.Path())
+}
+
+// defaultResultPath builds a per-run result file next to the working directory,
+// falling back to the system temp dir when the cwd is not writable.
+func defaultResultPath() string {
+	name := fmt.Sprintf("blockcheck2-%s-%d.log", time.Now().Format("20060102-150405"), os.Getpid())
+	if cwd, err := os.Getwd(); err == nil {
+		dir := filepath.Join(cwd, "blockcheck2-results")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			return filepath.Join(dir, name)
+		}
+	}
+	return filepath.Join(os.TempDir(), name)
 }
 
 func formatIPVs(ipvs []int) string {

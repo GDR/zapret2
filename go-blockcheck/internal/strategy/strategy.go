@@ -20,14 +20,37 @@ type State struct {
 	NeedHostfakesplit bool
 }
 
+// module couples a strategy module name with its implementation.
+type module struct {
+	name string
+	fn   func(context.Context, *RunContext)
+}
+
 // RunContext carries dependencies for executing strategy modules on a single target.
 type RunContext struct {
 	Cfg      *config.Config
 	Pool     *worker.Pool
 	Bus      *events.Bus
+	Progress *events.Progress
 	Target   worker.Target
 	State    *State
 	FirstWin string
+
+	stepsRemaining int
+}
+
+// SetSteps initializes the number of modules planned for this target.
+func (rc *RunContext) SetSteps(n int) {
+	rc.stepsRemaining = n
+}
+
+// Finish marks modules that were skipped (early abort) as completed so the
+// overall progress bar still reaches 100%.
+func (rc *RunContext) Finish() {
+	if rc.Progress != nil && rc.stepsRemaining > 0 {
+		rc.Progress.Advance(rc.stepsRemaining)
+	}
+	rc.stepsRemaining = 0
 }
 
 // RecordWinner records the first working strategy found for the target.
@@ -51,6 +74,10 @@ func (rc *RunContext) RunModule(ctx context.Context, name string, fn func(contex
 		Module:   name,
 	})
 	fn(ctx, rc)
+	if rc.Progress != nil && rc.stepsRemaining > 0 {
+		rc.stepsRemaining--
+		rc.Progress.Advance(1)
+	}
 }
 
 func (rc *RunContext) RunBatch(ctx context.Context, jobs []worker.Job, stopOnFirst bool) worker.BatchResult {
@@ -92,6 +119,18 @@ func RunSuite(ctx context.Context, rc *RunContext) {
 		RunExtended(ctx, rc)
 	default:
 		RunStandard(ctx, rc)
+	}
+}
+
+// ModuleCount returns how many strategy modules RunSuite will execute for one target.
+func ModuleCount(cfg *config.Config, kind probe.TestKind) int {
+	switch cfg.TestSuite {
+	case "custom":
+		return 1
+	case "extended":
+		return len(standardModules(kind)) + len(extendedModules(kind))
+	default:
+		return len(standardModules(kind))
 	}
 }
 

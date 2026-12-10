@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/bol-van/zapret2/go-blockcheck/internal/events"
 )
@@ -116,7 +117,7 @@ func (m dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.prog.Width = max(20, msg.Width-10)
+		m.prog.Width = max(10, m.contentWidth()-14)
 		vpHeight := max(6, msg.Height-m.workersCnt-13)
 		if !m.readyVP {
 			m.winVP = viewport.New(max(20, msg.Width-6), vpHeight)
@@ -250,17 +251,26 @@ func (m *dashboardModel) refreshViewports() {
 		return
 	}
 	if m.done && m.summaryEv != nil {
-		m.winVP.SetContent(m.renderSummaryTab())
+		m.winVP.SetContent(fitLines(strings.Split(m.renderSummaryTab(), "\n"), m.viewportWidth()))
 		return
 	}
 	if len(m.winners) == 0 {
 		m.winVP.SetContent(styleMuted.Render("No working strategies found yet..."))
 	} else {
-		m.winVP.SetContent(strings.Join(m.winners, "\n"))
+		m.winVP.SetContent(fitLines(m.winners, m.viewportWidth()))
 		m.winVP.GotoBottom()
 	}
-	m.logVP.SetContent(strings.Join(m.logs, "\n"))
+	m.logVP.SetContent(fitLines(m.logs, m.viewportWidth()))
 	m.logVP.GotoBottom()
+}
+
+// contentWidth is the usable width inside a bordered panel (border + padding removed).
+func (m dashboardModel) contentWidth() int {
+	return max(38, m.width-4)
+}
+
+func (m dashboardModel) viewportWidth() int {
+	return max(20, m.width-6)
 }
 
 func (m dashboardModel) renderSummaryTab() string {
@@ -318,6 +328,9 @@ func (m dashboardModel) View() string {
 		}
 		headerLines = append(headerLines, fmt.Sprintf("%s %d/%d", m.prog.ViewAs(pct), m.completed, m.total))
 	}
+	for i := range headerLines {
+		headerLines[i] = fitLine(headerLines[i], m.contentWidth())
+	}
 	header := styleHeaderBox.Width(max(40, m.width-2)).Render(strings.Join(headerLines, "\n"))
 
 	if m.done && m.summaryEv != nil {
@@ -334,26 +347,29 @@ func (m dashboardModel) View() string {
 			lipgloss.JoinHorizontal(lipgloss.Top, tabBar...) + "\n\n" + m.winVP.View(),
 		)
 		footer := styleMuted.Render("←/→ or tab switch view • ↑/↓ scroll • q/ctrl+c exit (summary will also print to terminal)")
-		return header + "\n" + body + "\n" + footer + "\n"
+		return header + "\n" + body + "\n" + fitLine(footer, m.contentWidth()) + "\n"
 	}
 
 	// Active worker slots
 	var wLines []string
 	wLines = append(wLines, styleSectionTitle.Render(fmt.Sprintf("Workers (%d)", len(m.slots))))
-	maxStratWidth := max(30, m.width-26)
+	innerWidth := m.contentWidth()
 	for i, s := range m.slots {
 		if s.status == "idle" {
-			wLines = append(wLines, fmt.Sprintf("  %s %s", styleMuted.Render(fmt.Sprintf("[W%d]", i+1)), styleMuted.Render("idle")))
-		} else {
-			ms := time.Since(s.started).Milliseconds()
-			wLines = append(wLines, fmt.Sprintf("  %s %s %-8s %s %s",
-				styleFocused.Render(fmt.Sprintf("[W%d]", i+1)),
-				m.spin.View(),
-				s.status,
-				truncate(s.strategy, maxStratWidth),
-				styleMuted.Render(fmt.Sprintf("%dms", ms)),
-			))
+			line := fmt.Sprintf("  %s %s", styleMuted.Render(fmt.Sprintf("[W%d]", i+1)), styleMuted.Render("idle"))
+			wLines = append(wLines, fitLine(line, innerWidth))
+			continue
 		}
+		ms := time.Since(s.started).Milliseconds()
+		msText := fmt.Sprintf("%dms", ms)
+		prefix := fmt.Sprintf("  %s %s %-8s ",
+			styleFocused.Render(fmt.Sprintf("[W%d]", i+1)),
+			m.spin.View(),
+			s.status,
+		)
+		stratWidth := max(8, innerWidth-ansi.StringWidth(prefix)-ansi.StringWidth(msText)-1)
+		line := prefix + ansi.Truncate(s.strategy, stratWidth, "…") + " " + styleMuted.Render(msText)
+		wLines = append(wLines, fitLine(line, innerWidth))
 	}
 	workersPanel := stylePanel.Width(max(40, m.width-2)).Render(strings.Join(wLines, "\n"))
 
@@ -366,15 +382,34 @@ func (m dashboardModel) View() string {
 		mainTitle = styleSectionTitle.Render(fmt.Sprintf("Working Strategies (%d)", len(m.winners))) + styleMuted.Render("  (press l for verbose log)")
 		mainBody = m.winVP.View()
 	}
-	mainPanel := stylePanel.Width(max(40, m.width-2)).Render(mainTitle + "\n" + mainBody)
+	mainPanel := stylePanel.Width(max(40, m.width-2)).Render(fitLine(mainTitle, m.contentWidth()) + "\n" + mainBody)
 
 	footer := styleMuted.Render("l toggle log • ↑/↓ scroll • q/ctrl+c stop & cleanup firewall")
-	return header + "\n" + workersPanel + "\n" + mainPanel + "\n" + footer + "\n"
+	return header + "\n" + workersPanel + "\n" + mainPanel + "\n" + fitLine(footer, m.contentWidth()) + "\n"
 }
 
 func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen || maxLen < 4 {
-		return s
+	if maxLen < 4 {
+		return ansi.Truncate(s, max(0, maxLen), "")
 	}
-	return s[:maxLen-3] + "..."
+	return ansi.Truncate(s, maxLen, "…")
+}
+
+// fitLine hard-truncates a (possibly styled) line to the given display width so
+// it can never wrap and corrupt the dashboard layout.
+func fitLine(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return ansi.Truncate(s, width, "…")
+}
+
+func fitLines(lines []string, width int) string {
+	out := make([]string, 0, len(lines))
+	for _, block := range lines {
+		for _, line := range strings.Split(block, "\n") {
+			out = append(out, fitLine(line, width))
+		}
+	}
+	return strings.Join(out, "\n")
 }

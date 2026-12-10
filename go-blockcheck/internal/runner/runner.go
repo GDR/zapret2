@@ -27,6 +27,7 @@ type Runner struct {
 	Resolver *dns.Resolver
 	Prober   *probe.NativeProber
 	Report   *report.Collector
+	Progress *events.Progress
 }
 
 func New(cfg *config.Config, bus *events.Bus) *Runner {
@@ -36,6 +37,7 @@ func New(cfg *config.Config, bus *events.Bus) *Runner {
 		Resolver: dns.NewResolver(cfg.SecureDNS, cfg.DOHServer, cfg.DOHServers, cfg.CurlMaxTimeDOH),
 		Prober:   probe.NewNativeProber(cfg),
 		Report:   report.NewCollector(len(cfg.Domains)),
+		Progress: events.NewProgress(bus),
 	}
 }
 
@@ -98,6 +100,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.Cfg.EnableHTTP3 = false
 	}
 
+	// Fixed progress denominator: one step per planned strategy module per target.
+	r.Progress.AddTotal(r.countModules())
+
 	// 3. DNS check
 	if !r.Cfg.SkipDNSCheck && !r.Cfg.Simulate {
 		r.Bus.Phase("checking DNS")
@@ -155,6 +160,24 @@ func (r *Runner) Run(ctx context.Context) error {
 	return nil
 }
 
+// countModules returns the number of strategy modules planned for all targets.
+func (r *Runner) countModules() int {
+	perTarget := 0
+	if r.Cfg.EnableHTTP {
+		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTP)
+	}
+	if r.Cfg.EnableHTTPSTLS12 {
+		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS12)
+	}
+	if r.Cfg.EnableHTTPSTLS13 {
+		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS13)
+	}
+	if r.Cfg.EnableHTTP3 {
+		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTP3)
+	}
+	return perTarget * len(r.Cfg.Domains) * len(r.Cfg.IPVs)
+}
+
 // Cleanup ensures firewall rules are removed on normal exit or signal interruption.
 func (r *Runner) Cleanup() {
 	if r.FW == nil {
@@ -207,6 +230,17 @@ func (r *Runner) checkIPBlock(ctx context.Context, ipv int, dom string, kind pro
 }
 
 func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind probe.TestKind, port int, proto string, extraLua []string) {
+	steps := strategy.ModuleCount(r.Cfg, kind)
+	var rc *strategy.RunContext
+	defer func() {
+		if rc != nil {
+			rc.Finish()
+		} else {
+			// Target aborted before any module ran; count the planned steps as skipped.
+			r.Progress.Advance(steps)
+		}
+	}()
+
 	if ctx.Err() != nil {
 		return
 	}
@@ -282,11 +316,12 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 	}
 
 	pool := worker.NewPool(r.Cfg, r.Resolver, r.Prober, r.Report, r.Bus, effWorkers)
-	rc := &strategy.RunContext{
-		Cfg:   r.Cfg,
-		Pool:  pool,
-		Bus:   r.Bus,
-		State: &strategy.State{},
+	rc = &strategy.RunContext{
+		Cfg:      r.Cfg,
+		Pool:     pool,
+		Bus:      r.Bus,
+		Progress: r.Progress,
+		State:    &strategy.State{},
 		Target: worker.Target{
 			Domain:        dom,
 			IPv:           ipv,
@@ -295,6 +330,7 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 			ExtraLuaFiles: extraLua,
 		},
 	}
+	rc.SetSteps(steps)
 
 	strategy.RunSuite(ctx, rc)
 

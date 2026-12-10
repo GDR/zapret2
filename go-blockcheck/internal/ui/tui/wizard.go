@@ -35,14 +35,16 @@ var (
 )
 
 type wizardModel struct {
-	cfg        *config.Config
-	focus      wizardField
-	domInput   textinput.Model
-	suiteIdx   int
-	ipvIdx     int
-	scanIdx    int
-	confirmed  bool
-	cancelled  bool
+	cfg           *config.Config
+	focus         wizardField
+	domInput      textinput.Model
+	domainChoices []string
+	domainCursor  int
+	suiteIdx      int
+	ipvIdx        int
+	scanIdx       int
+	confirmed     bool
+	cancelled     bool
 }
 
 // RunWizard displays an interactive Bubble Tea setup form and updates cfg in place.
@@ -55,12 +57,13 @@ func RunWizard(cfg *config.Config) (bool, error) {
 	ti.Width = 52
 
 	m := wizardModel{
-		cfg:      cfg,
-		focus:    fieldDomains,
-		domInput: ti,
-		suiteIdx: indexOf(suiteChoices, cfg.TestSuite),
-		ipvIdx:   ipvIndex(cfg.IPVs),
-		scanIdx:  indexOfScan(scanLevelChoices, cfg.ScanLevel),
+		cfg:           cfg,
+		focus:         fieldDomains,
+		domInput:      ti,
+		domainChoices: buildDomainChoices(cfg.Domains, cfg.DNSCheckDom),
+		suiteIdx:      indexOf(suiteChoices, cfg.TestSuite),
+		ipvIdx:        ipvIndex(cfg.IPVs),
+		scanIdx:       indexOfScan(scanLevelChoices, cfg.ScanLevel),
 	}
 
 	p := tea.NewProgram(m)
@@ -93,22 +96,45 @@ func (m wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c", "esc":
 			m.cancelled = true
 			return m, tea.Quit
-		case "up", "shift+tab":
+		case "shift+tab":
 			m.focus = (m.focus - 1 + fieldCount) % fieldCount
 			return m, m.syncFocus()
-		case "down", "tab":
+		case "tab":
 			m.focus = (m.focus + 1) % fieldCount
 			return m, m.syncFocus()
+		case "up":
+			if m.focus == fieldDomains {
+				m.moveDomainCursor(-1)
+			} else {
+				m.focus = (m.focus - 1 + fieldCount) % fieldCount
+				return m, m.syncFocus()
+			}
+			return m, nil
+		case "down":
+			if m.focus == fieldDomains {
+				m.moveDomainCursor(1)
+			} else {
+				m.focus = (m.focus + 1) % fieldCount
+				return m, m.syncFocus()
+			}
+			return m, nil
 		case "left", "h":
 			if m.focus != fieldDomains {
 				m.step(-1)
 				return m, nil
 			}
-		case "right", "l", " ":
+		case "right", "l":
 			if m.focus != fieldDomains {
 				m.step(1)
 				return m, nil
 			}
+		case " ":
+			if m.focus == fieldDomains {
+				m.toggleDomain(m.domainCursor)
+				return m, nil
+			}
+			m.step(1)
+			return m, nil
 		case "enter":
 			if m.focus == fieldStart {
 				m.confirmed = true
@@ -133,6 +159,64 @@ func (m *wizardModel) syncFocus() tea.Cmd {
 	}
 	m.domInput.Blur()
 	return nil
+}
+
+func (m *wizardModel) moveDomainCursor(delta int) {
+	if len(m.domainChoices) == 0 {
+		return
+	}
+	m.domainCursor = (m.domainCursor + delta + len(m.domainChoices)) % len(m.domainChoices)
+}
+
+// toggleDomain adds or removes the highlighted domain from the free-form input.
+func (m *wizardModel) toggleDomain(idx int) {
+	if idx < 0 || idx >= len(m.domainChoices) {
+		return
+	}
+	target := m.domainChoices[idx]
+	fields := strings.Fields(m.domInput.Value())
+	out := make([]string, 0, len(fields)+1)
+	found := false
+	for _, f := range fields {
+		if f == target {
+			found = true
+			continue
+		}
+		out = append(out, f)
+	}
+	if !found {
+		out = append(out, target)
+	}
+	m.domInput.SetValue(strings.Join(out, " "))
+}
+
+// selectedDomains parses the current input into a lookup set for the checkbox list.
+func (m wizardModel) selectedDomains() map[string]bool {
+	set := make(map[string]bool)
+	for _, f := range strings.Fields(m.domInput.Value()) {
+		set[f] = true
+	}
+	return set
+}
+
+func buildDomainChoices(initial, extra []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			return
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	for _, d := range initial {
+		add(d)
+	}
+	for _, d := range extra {
+		add(d)
+	}
+	return out
 }
 
 func (m *wizardModel) step(delta int) {
@@ -195,6 +279,18 @@ func (m wizardModel) View() string {
 	}
 
 	row(fieldDomains, "Domain(s):", m.domInput.View())
+	selected := m.selectedDomains()
+	for i, d := range m.domainChoices {
+		cursor := "  "
+		if m.focus == fieldDomains && i == m.domainCursor {
+			cursor = "> "
+		}
+		box := styleMuted.Render("[ ]")
+		if selected[d] {
+			box = styleOK.Render("[x]")
+		}
+		fmt.Fprintf(&b, "    %s%s %s\n", cursor, box, d)
+	}
 	row(fieldSuite, "Test Suite:", fmt.Sprintf("< %s >", suiteChoices[m.suiteIdx]))
 	row(fieldIPv, "IP Version:", fmt.Sprintf("< ipv%s >", ipvChoices[m.ipvIdx]))
 	row(fieldHTTP, "Check HTTP:", boolBox(m.cfg.EnableHTTP))
@@ -213,7 +309,7 @@ func (m wizardModel) View() string {
 		btn = styleInactiveTab.Render("  Start Scan")
 	}
 	b.WriteString("  " + btn + "\n\n")
-	b.WriteString(styleMuted.Render("↑/↓ navigate • ←/→/space toggle • enter confirm • esc/ctrl+c quit"))
+	b.WriteString(styleMuted.Render("type to add a domain • space toggles list • tab/↑/↓ navigate • enter confirm • esc quit"))
 	return styleHeaderBox.Render(b.String()) + "\n"
 }
 

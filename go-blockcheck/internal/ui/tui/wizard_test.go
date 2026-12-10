@@ -2,9 +2,25 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 )
+
+func TestTimeoutIndex(t *testing.T) {
+	cases := map[time.Duration]int{
+		time.Second:      0,
+		2 * time.Second:  1,
+		4 * time.Second:  2,
+		20 * time.Second: 7,
+		60 * time.Second: 7,
+	}
+	for in, want := range cases {
+		if got := timeoutIndex(in); got != want {
+			t.Errorf("timeoutIndex(%s) = %d, want %d", in, got, want)
+		}
+	}
+}
 
 func TestToggleDomain(t *testing.T) {
 	ti := textinput.New()

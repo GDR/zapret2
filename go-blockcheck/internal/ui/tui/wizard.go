@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,6 +23,7 @@ const (
 	fieldTLS13
 	fieldHTTP3
 	fieldScanLevel
+	fieldTimeout
 	fieldWorkers
 	fieldRepeats
 	fieldStart
@@ -32,6 +34,16 @@ var (
 	suiteChoices     = []string{"standard", "extended", "custom"}
 	ipvChoices       = []string{"4", "6", "46"}
 	scanLevelChoices = []config.ScanLevel{config.ScanVeryQuick, config.ScanQuick, config.ScanStandard, config.ScanForce}
+	timeoutChoices   = []time.Duration{
+		time.Second,
+		2 * time.Second,
+		3 * time.Second,
+		5 * time.Second,
+		8 * time.Second,
+		10 * time.Second,
+		15 * time.Second,
+		20 * time.Second,
+	}
 )
 
 type wizardModel struct {
@@ -43,6 +55,7 @@ type wizardModel struct {
 	suiteIdx      int
 	ipvIdx        int
 	scanIdx       int
+	timeoutIdx    int
 	confirmed     bool
 	cancelled     bool
 }
@@ -64,6 +77,7 @@ func RunWizard(cfg *config.Config) (bool, error) {
 		suiteIdx:      indexOf(suiteChoices, cfg.TestSuite),
 		ipvIdx:        ipvIndex(cfg.IPVs),
 		scanIdx:       indexOfScan(scanLevelChoices, cfg.ScanLevel),
+		timeoutIdx:    timeoutIndex(cfg.CurlMaxTime),
 	}
 
 	p := tea.NewProgram(m)
@@ -82,6 +96,7 @@ func RunWizard(cfg *config.Config) (bool, error) {
 	cfg.TestSuite = suiteChoices[wm.suiteIdx]
 	cfg.IPVs = config.ParseIPVs(ipvChoices[wm.ipvIdx])
 	cfg.ScanLevel = scanLevelChoices[wm.scanIdx]
+	cfg.CurlMaxTime = timeoutChoices[wm.timeoutIdx]
 	return true, nil
 }
 
@@ -235,6 +250,8 @@ func (m *wizardModel) step(delta int) {
 		m.cfg.EnableHTTP3 = !m.cfg.EnableHTTP3
 	case fieldScanLevel:
 		m.scanIdx = (m.scanIdx + delta + len(scanLevelChoices)) % len(scanLevelChoices)
+	case fieldTimeout:
+		m.timeoutIdx = (m.timeoutIdx + delta + len(timeoutChoices)) % len(timeoutChoices)
 	case fieldWorkers:
 		m.cfg.Workers += delta
 		if m.cfg.Workers < 1 {
@@ -298,6 +315,7 @@ func (m wizardModel) View() string {
 	row(fieldTLS13, "Check TLS 1.3:", boolBox(m.cfg.EnableHTTPSTLS13))
 	row(fieldHTTP3, "Check HTTP/3:", boolBox(m.cfg.EnableHTTP3))
 	row(fieldScanLevel, "Scan Level:", fmt.Sprintf("< %s >", scanLevelChoices[m.scanIdx]))
+	row(fieldTimeout, "Probe Timeout:", fmt.Sprintf("< %s >", timeoutChoices[m.timeoutIdx]))
 	row(fieldWorkers, "Workers (-j):", fmt.Sprintf("< %s >", strconv.Itoa(m.cfg.Workers)))
 	row(fieldRepeats, "Repeats:", fmt.Sprintf("< %s >", strconv.Itoa(m.cfg.Repeats)))
 
@@ -329,6 +347,23 @@ func indexOfScan(ss []config.ScanLevel, target config.ScanLevel) int {
 		}
 	}
 	return 2 // standard
+}
+
+// timeoutIndex returns the preset closest to the configured probe timeout.
+func timeoutIndex(target time.Duration) int {
+	best := 0
+	bestDiff := time.Duration(1<<63 - 1)
+	for i, d := range timeoutChoices {
+		diff := d - target
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < bestDiff {
+			best = i
+			bestDiff = diff
+		}
+	}
+	return best
 }
 
 func ipvIndex(ipvs []int) int {

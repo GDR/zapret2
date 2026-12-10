@@ -21,6 +21,34 @@ static void ut_oom_recover(void *elem)
 	oom = true;
 }
 
+
+struct str_pool *strpool_search(struct str_pool *pool, const char *s)
+{
+	struct str_pool *item;
+	HASH_FIND_STR(pool, s, item);
+	return item;
+}
+struct str_pool *strpool_add(struct str_pool **pool, const char *s)
+{
+	ADD_STR_POOL(struct str_pool, pool, s, strlen(s));
+	return elem;
+}
+// avoid dups
+struct str_pool *strpool_add_checked(struct str_pool **pool, const char *s)
+{
+	struct str_pool *item = strpool_search(*pool,s);
+	return item ? item : strpool_add(pool,s);
+}
+void strpool_destroy(struct str_pool **pool)
+{
+	DESTROY_STR_POOL(str_pool, pool)
+}
+
+
+void HostlistPoolDestroy(hostlist_pool **pp)
+{
+	DESTROY_STR_POOL(hostlist_pool, pp)
+}
 // for not zero terminated strings
 bool HostlistPoolAddStrLen(hostlist_pool **pp, const char *s, size_t slen, uint32_t flags)
 {
@@ -43,12 +71,6 @@ bool HostlistPoolCheckStr(hostlist_pool *p, const char *s)
 {
 	return HostlistPoolGetStr(p,s);
 }
-
-void HostlistPoolDestroy(hostlist_pool **pp)
-{
-	DESTROY_STR_POOL(hostlist_pool, pp)
-}
-
 
 
 void HostFailPoolDestroy(hostfail_pool **pp)
@@ -367,21 +389,25 @@ void hostlist_files_reset_modtime(struct hostlist_files_head *list)
 		FILE_MOD_RESET(&hfile->mod_sig);
 }
 
-static struct hostlist_item *hostlist_collection_entry_alloc(struct hostlist_file *hfile)
+static struct hostlist_item *hostlist_collection_entry_alloc(struct hostlist_file *hfile, bool b_autolist)
 {
 	struct hostlist_item *entry = malloc(sizeof(struct hostlist_item));
-	if (entry) entry->hfile = hfile;
+	if (entry)
+	{
+		entry->hfile = hfile;
+		entry->b_autolist = b_autolist;
+	}
 	return entry;
 }
-struct hostlist_item *hostlist_collection_add(struct hostlist_collection_head *head, struct hostlist_file *hfile)
+struct hostlist_item *hostlist_collection_add(struct hostlist_collection_head *head, struct hostlist_file *hfile, bool b_autolist)
 {
-	struct hostlist_item *entry = hostlist_collection_entry_alloc(hfile);
+	struct hostlist_item *entry = hostlist_collection_entry_alloc(hfile, b_autolist);
 	if (entry) LIST_INSERT_HEAD(head, entry, next);
 	return entry;
 }
 static struct hostlist_item *hostlist_collection_entry_copy(const struct hostlist_item *entry)
 {
-	return hostlist_collection_entry_alloc(entry->hfile);
+	return hostlist_collection_entry_alloc(entry->hfile, entry->b_autolist);
 }
 bool hostlist_collection_copy(struct hostlist_collection_head *to, const struct hostlist_collection_head *from)
 {

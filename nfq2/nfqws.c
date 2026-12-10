@@ -37,6 +37,7 @@
 
 #ifdef __CYGWIN__
 #include "win.h"
+#include "winapp.h"
 #endif
 
 #ifdef USE_SYSTEMD
@@ -460,7 +461,7 @@ static int nfq_main(void)
 		return 1;
 	}
 
-	if (params.droproot && !droproot(params.uid, params.user, params.gid, params.gid_count) || !dropcaps())
+	if (params.droproot && !droproot(params.uid, params.user, params.gid, params.gid_count) || !params.no_sandbox && !dropcaps())
 		goto err;
 	print_id();
 	if (params.droproot && !test_list_files())
@@ -468,11 +469,14 @@ static int nfq_main(void)
 	if (!lua_test_init_script_files())
 		goto err;
 
-	sec_harden();
+	if (!params.no_sandbox)
+	{
+		sec_harden();
 
-	DLOG_CONDUP("initializing raw sockets bind-fix4=%u bind-fix6=%u\n", params.bind_fix4, params.bind_fix6);
-	if (!rawsend_preinit(params.bind_fix4, params.bind_fix6))
-		goto err;
+		DLOG_CONDUP("initializing raw sockets bind-fix4=%u bind-fix6=%u\n", params.bind_fix4, params.bind_fix6);
+		if (!rawsend_preinit(params.bind_fix4, params.bind_fix6))
+			goto err;
+	}
 
 	if (!params.intercept)
 	{
@@ -493,7 +497,8 @@ static int nfq_main(void)
 		NoInterceptLoop();
 		DLOG_CONDUP("no intercept quit\n");
 		goto exok;
-	}
+	} else if (params.no_sandbox) // safety check
+		goto exok;
 
 	if (!(buf = malloc(NFQ_MAX_RECV_SIZE)) || !(cbdata.mod = malloc(RECONSTRUCT_MAX_SIZE)))
 	{
@@ -683,9 +688,12 @@ static int dvt_main(void)
 		fdmax = (fd[0] > fd[1] ? fd[0] : fd[1]) + 1;
 	}
 
-	DLOG_CONDUP("initializing raw sockets\n");
-	if (!rawsend_preinit(false, false))
-		goto exiterr;
+	if (!params.no_sandbox)
+	{
+		DLOG_CONDUP("initializing raw sockets\n");
+		if (!rawsend_preinit(false, false))
+			goto exiterr;
+	}
 
 	if (params.droproot && !droproot(params.uid, params.user, params.gid, params.gid_count))
 		goto exiterr;
@@ -713,7 +721,8 @@ static int dvt_main(void)
 		NoInterceptLoop();
 		DLOG("no intercept quit\n");
 		goto exitok;
-	}
+	} else if (params.no_sandbox) // safety check
+		goto exitok;
 
 	if (params.daemon) daemonize();
 	if (!write_pidfile(&Fpid)) goto exiterr;
@@ -875,48 +884,54 @@ static int win_main(void)
 		return ERROR_TOO_MANY_OPEN_FILES; // code 4 = The system cannot open the file
 	}
 
-	if (!win_dark_init(&params.ssid_filter, params.ssid_filter_neg, &params.nlm_filter, params.nlm_filter_neg))
+	if (!params.no_sandbox)
 	{
-		DLOG_ERR("win_dark_init failed. win32 error %u (0x%08X)\n", w_win32_error, w_win32_error);
-		res=w_win32_error; goto ex;
-	}
+		if (!win_dark_init(&params.ssid_filter, params.ssid_filter_neg, &params.nlm_filter, params.nlm_filter_neg))
+		{
+			DLOG_ERR("win_dark_init failed. win32 error %u (0x%08X)\n", w_win32_error, w_win32_error);
+			res=w_win32_error; goto ex;
+		}
 
-	if (!(packets = malloc(WINDIVERT_PACKET_BUF_SIZE)) || !(mod = malloc(RECONSTRUCT_MAX_SIZE)))
-	{
-		res=ERROR_NOT_ENOUGH_MEMORY; goto ex;
+		if (!(packets = malloc(WINDIVERT_PACKET_BUF_SIZE)) || !(mod = malloc(RECONSTRUCT_MAX_SIZE)))
+		{
+			res=ERROR_NOT_ENOUGH_MEMORY; goto ex;
+		}
 	}
 
 	catch_signals();
 
 	for (;;)
 	{
-		if (!logical_net_filter_match())
+		if (!params.no_sandbox)
 		{
-			DLOG_CONDUP("logical network is not present. waiting it to appear.\n");
-			do
+			if (!logical_net_filter_match())
 			{
-				if (bQuit)
+				DLOG_CONDUP("logical network is not present. waiting it to appear.\n");
+				do
 				{
-					DLOG("quit requested\n");
-					goto ex;
-				}
-				usleep(500000);
-			} while (!logical_net_filter_match());
-			DLOG_CONDUP("logical network now present\n");
-		}
+					if (bQuit)
+					{
+						DLOG("quit requested\n");
+						goto ex;
+					}
+					usleep(500000);
+				} while (!logical_net_filter_match());
+				DLOG_CONDUP("logical network now present\n");
+			}
 
-		if (!windivert_init(params.windivert_filter))
-		{
-			res=w_win32_error; goto ex;
-		}
+			if (!windivert_init(params.windivert_filter,params.wf_priority))
+			{
+				res=w_win32_error; goto ex;
+			}
 
-		DLOG_CONDUP(params.intercept ? "windivert initialized. capture is started.\n" : "windivert initialized\n");
+			DLOG_CONDUP(params.intercept ? "windivert initialized. capture is started.\n" : "windivert initialized\n");
 
-		if (!win_sandbox())
-		{
-			res=w_win32_error;
-			DLOG_ERR("Cannot init Windows sandbox\n");
-			goto ex;
+			if (!win_sandbox())
+			{
+				res=w_win32_error;
+				DLOG_ERR("Cannot init Windows sandbox\n");
+				goto ex;
+			}
 		}
 
 		// init LUA only here because of possible sandbox. no LUA code with high privs
@@ -933,6 +948,8 @@ static int win_main(void)
 			DLOG("no intercept quit\n");
 			goto ex;
 		}
+		else if (params.no_sandbox) // safety check
+			goto ex;
 
 		bt_next = 0;
 		for (id = 0;;)
@@ -1816,6 +1833,7 @@ static void exithelp(void)
 		" --dry-run\t\t\t\t\t\t; verify parameters and exit with code 0 if successful\n"
 		" --comment=any_text\n"
 		" --intercept=0|1\t\t\t\t\t; enable interception. if disabled - run lua-init and exit\n"
+		" --interpreter\t\t\t\t\t\t; Lua interpreter mode. disable sandbox and uid change. implies --intercept=0\n"
 #ifdef __linux__
 		" --qnum=<nfqueue_number>\n"
 #elif defined(BSD)
@@ -1859,9 +1877,14 @@ static void exithelp(void)
 		" --wf-raw-filter=<filter>|@<filename>\t\t\t; partial raw windivert filter combined by AND. only one allowed\n"
 		" --wf-filter-lan=0|1\t\t\t\t\t; add excluding filter for non-global IP (default : 1)\n"
 		" --wf-filter-loopback=0|1\t\t\t\t; add excluding filter for loopback (default : 1)\n"
+		" --wf-priority=<int>\t\t\t\t\t; windivert filter priority -30000..30000 (default : 0)\n"
 		" --wf-raw=<filter>|@<filename>\t\t\t\t; full raw windivert filter string or filename. replaces --wf-tcp,--wf-udp,--wf-raw-part\n"
 		" --wf-dup-check=0|1\t\t\t\t\t; 1 (default) = do not allow duplicate winws2 instances with the same wf filter\n"
 		" --wf-save=<filename>\t\t\t\t\t; save windivert filter string to a file and exit\n"
+
+		"\nWINDOWS APPLICATION LISTS:\n"
+		" --applist=<name>:<exe_list>|@<filename>\t\t; define a named process executable list\n"
+
 		"\nLOGICAL NETWORK FILTER:\n"
 		" --ssid-filter=ssid1[,ssid2,ssid3,...]\t\t\t; enable winws2 only if any of specified wifi SSIDs connected\n"
 		" --ssid-filter-neg=[0|1]\t\t\t\t; invert SSID filter\n"
@@ -1890,6 +1913,10 @@ static void exithelp(void)
 #ifdef HAS_FILTER_SSID
 		" --filter-ssid=ssid1[,ssid2,ssid3,...]\t\t\t; per profile wifi SSID filter\n"
 		" --filter-ssid-neg=[0|1]\t\t\t\t; invert SSID filter\n"
+#endif
+#ifdef __CYGWIN__
+		" --filter-applist=name[,name,...]\t\t\t; per profile process list filter\n"
+		" --filter-applist-neg=[0|1]\t\t\t\t; invert applist filter\n"
 #endif
 #ifdef __linux__
 		" --filter-mark=mark[/mask]\t\t\t\t; filter by fwmark. mark and mask can be decimal or 0xHEX\n"
@@ -1981,6 +2008,7 @@ enum opt_indices {
 	IDX_DEBUG,
 	IDX_DRY_RUN,
 	IDX_INTERCEPT,
+	IDX_INTERPRETER,
 	IDX_FUZZ,
 	IDX_VERSION,
 	IDX_COMMENT,
@@ -2047,6 +2075,10 @@ enum opt_indices {
 	IDX_FILTER_SSID,
 	IDX_FILTER_SSID_NEG,
 #endif
+#ifdef __CYGWIN__
+	IDX_FILTER_APPLIST,
+	IDX_FILTER_APPLIST_NEG,
+#endif
 #ifdef __linux__
 	IDX_FILTER_MARK,
 #endif
@@ -2078,12 +2110,14 @@ enum opt_indices {
 	IDX_WF_FILTER_LAN,
 	IDX_WF_FILTER_LOOPBACK,
 	IDX_WF_DUP_CHECK,
+	IDX_WF_PRIORITY,
 	IDX_WF_SAVE,
 	IDX_SSID_FILTER,
 	IDX_SSID_FILTER_NEG,
 	IDX_NLM_FILTER,
 	IDX_NLM_FILTER_NEG,
 	IDX_NLM_LIST,
+	IDX_APPLIST,
 #endif
 	IDX_LAST
 };
@@ -2092,6 +2126,7 @@ static const struct option long_options[] = {
 	[IDX_DEBUG] = {"debug", optional_argument, 0, 0},
 	[IDX_DRY_RUN] = {"dry-run", no_argument, 0, 0},
 	[IDX_INTERCEPT] = {"intercept", optional_argument, 0, 0},
+	[IDX_INTERPRETER] = {"interpreter", no_argument, 0, 0},
 	[IDX_FUZZ] = {"fuzz", required_argument, 0, 0},
 	[IDX_VERSION] = {"version", no_argument, 0, 0},
 	[IDX_COMMENT] = {"comment", optional_argument, 0, 0},
@@ -2155,6 +2190,10 @@ static const struct option long_options[] = {
 	[IDX_FILTER_SSID] = {"filter-ssid", required_argument, 0, 0},
 	[IDX_FILTER_SSID_NEG] = {"filter-ssid-neg", optional_argument, 0, 0},
 #endif
+#ifdef __CYGWIN__
+	[IDX_FILTER_APPLIST] = {"filter-applist", required_argument, 0, 0},
+	[IDX_FILTER_APPLIST_NEG] = {"filter-applist-neg", optional_argument, 0, 0},
+#endif
 #ifdef __linux__
 	[IDX_FILTER_MARK] = {"filter-mark", required_argument, 0, 0},
 #endif
@@ -2185,6 +2224,7 @@ static const struct option long_options[] = {
 	[IDX_WF_RAW_FILTER] = {"wf-raw-filter", required_argument, 0, 0},
 	[IDX_WF_FILTER_LAN] = {"wf-filter-lan", required_argument, 0, 0},
 	[IDX_WF_FILTER_LOOPBACK] = {"wf-filter-loopback", required_argument, 0, 0},
+	[IDX_WF_PRIORITY] = {"wf-priority", required_argument, 0, 0},
 	[IDX_WF_SAVE] = {"wf-save", required_argument, 0, 0},
 	[IDX_WF_DUP_CHECK] = {"wf-dup-check", optional_argument, 0, 0},
 	[IDX_SSID_FILTER] = {"ssid-filter", required_argument, 0, 0},
@@ -2192,6 +2232,7 @@ static const struct option long_options[] = {
 	[IDX_NLM_FILTER] = {"nlm-filter", required_argument, 0, 0},
 	[IDX_NLM_FILTER_NEG] = {"nlm-filter-neg", optional_argument, 0, 0},
 	[IDX_NLM_LIST] = {"nlm-list", optional_argument, 0, 0},
+	[IDX_APPLIST] = {"applist", required_argument, 0, 0},
 #endif
 	[IDX_LAST] = {NULL, 0, NULL, 0},
 };
@@ -2376,11 +2417,13 @@ int main(int argc, char **argv)
 			bDry = true;
 			break;
 		case IDX_INTERCEPT:
-			params.intercept = !optarg || atoi(optarg);
+			params.intercept = (!optarg || atoi(optarg));
+			break;
+		case IDX_INTERPRETER:
+			params.no_sandbox = true;
 			break;
 		case IDX_FUZZ:
 			params.fuzz = atoi(optarg);
-			params.intercept = false;
 			break;
 		case IDX_VERSION:
 			exit_clean(0);
@@ -2389,13 +2432,16 @@ int main(int argc, char **argv)
 			break;
 #ifdef __linux__
 		case IDX_QNUM:
-			params.qnum = atoi(optarg);
-			if (params.qnum < 0 || params.qnum>65535)
+		{
+			int i = atoi(optarg);
+			if (i < 0 || i>65535)
 			{
-				DLOG_ERR("bad qnum\n");
+				DLOG_ERR("bad qnum. must be 0..65535\n");
 				exit_clean(1);
 			}
+			params.qnum = i;
 			break;
+		}
 		case IDX_BIND_FIX4:
 			params.bind_fix4 = true;
 			break;
@@ -2589,7 +2635,7 @@ int main(int argc, char **argv)
 			break;
 		case IDX_HOSTLIST:
 			if (bSkip) break;
-			if (!RegisterHostlist(dp, false, optarg))
+			if (!RegisterHostlist(dp, false, optarg, false))
 			{
 				DLOG_ERR("failed to register hostlist '%s'\n", optarg);
 				exit_clean(1);
@@ -2597,7 +2643,7 @@ int main(int argc, char **argv)
 			break;
 		case IDX_HOSTLIST_DOMAINS:
 			if (bSkip) break;
-			if (!anon_hl && !(anon_hl = RegisterHostlist(dp, false, NULL)))
+			if (!anon_hl && !(anon_hl = RegisterHostlist(dp, false, NULL, false)))
 			{
 				DLOG_ERR("failed to register anonymous hostlist\n");
 				exit_clean(1);
@@ -2610,7 +2656,7 @@ int main(int argc, char **argv)
 			break;
 		case IDX_HOSTLIST_EXCLUDE:
 			if (bSkip) break;
-			if (!RegisterHostlist(dp, true, optarg))
+			if (!RegisterHostlist(dp, true, optarg, false))
 			{
 				DLOG_ERR("failed to register hostlist '%s'\n", optarg);
 				exit_clean(1);
@@ -2618,7 +2664,7 @@ int main(int argc, char **argv)
 			break;
 		case IDX_HOSTLIST_EXCLUDE_DOMAINS:
 			if (bSkip) break;
-			if (!anon_hl_exclude && !(anon_hl_exclude = RegisterHostlist(dp, true, NULL)))
+			if (!anon_hl_exclude && !(anon_hl_exclude = RegisterHostlist(dp, true, NULL, false)))
 			{
 				DLOG_ERR("failed to register anonymous hostlist\n");
 				exit_clean(1);
@@ -2651,7 +2697,7 @@ int main(int argc, char **argv)
 					exit_clean(1);
 				}
 			}
-			if (!(dp->hostlist_auto = RegisterHostlist(dp, false, optarg)))
+			if (!(dp->hostlist_auto = RegisterHostlist(dp, false, optarg, true)))
 			{
 				DLOG_ERR("failed to register hostlist '%s'\n", optarg);
 				exit_clean(1);
@@ -2855,13 +2901,54 @@ int main(int argc, char **argv)
 		case IDX_FILTER_SSID:
 			if (!parse_strlist(optarg, &dp->filter_ssid))
 			{
-				DLOG_ERR("strlist_add failed\n");
+				DLOG_ERR("Invalid --filter-ssid value : %s\n",optarg);
 				exit_clean(1);
 			}
 			params.filter_ssid_present = true;
 			break;
 		case IDX_FILTER_SSID_NEG:
 			dp->filter_ssid_neg = !optarg || atoi(optarg);
+			dp->b_filter_ssid_neg = true;
+			break;
+#endif
+#ifdef __CYGWIN__
+		case IDX_FILTER_APPLIST:
+			// app lists in the filter must be already declared
+			// resolve names once and put applist pointers to the filter
+			{
+				struct str_list_head list;
+				struct str_list *entry;
+				struct winapp_applist *applist;
+
+				LIST_INIT(&list);
+				if (!parse_strlist(optarg, &list))
+				{
+					strlist_destroy(&list);
+					DLOG_ERR("Invalid --filter-applist value : %s\n",optarg);
+					exit_clean(1);
+				}
+				LIST_FOREACH(entry, &list, next)
+				{
+					applist = winapp_applist_search(params.applists, entry->str);
+					if (!applist)
+					{
+						DLOG_ERR("non-existent app list '%s'\n", entry->str);
+						strlist_destroy(&list);
+						exit_clean(1);
+					}
+					if (!winapp_appfilter_add_checked(&dp->filter_applist, applist))
+					{
+						DLOG_ERR("could not add list '%s' to filter\n", entry->str);
+						strlist_destroy(&list);
+						exit_clean(1);
+					}
+				}
+				strlist_destroy(&list);
+			}
+			break;
+		case IDX_FILTER_APPLIST_NEG:
+			dp->filter_applist_neg = !optarg || atoi(optarg);
+			dp->b_filter_applist_neg = true;
 			break;
 #endif
 #ifdef __linux__
@@ -2877,6 +2964,7 @@ int main(int argc, char **argv)
 			else
 				// no mask - use the whole 32-bit value
 				dp->filter_mark_mask=0xFFFFFFFF;
+			dp->b_filter_mark=true;
 			break;
 fmark_err:
 			DLOG_ERR("filter mark or mask format error\n");
@@ -3105,6 +3193,17 @@ fmark_err:
 		case IDX_WF_FILTER_LOOPBACK:
 			wf_filter_loopback = !!atoi(optarg);
 			break;
+		case IDX_WF_PRIORITY:
+			{
+				int i = atoi(optarg);
+				if (i>30000 || i<-30000)
+				{
+					DLOG_ERR("wf_priority must be -30000..30000\n");
+					exit_clean(1);
+				}
+				params.wf_priority = (int16_t)i;
+				break;
+			}
 		case IDX_WF_SAVE:
 			strncpy(wf_save_file, optarg, sizeof(wf_save_file));
 			wf_save_file[sizeof(wf_save_file) - 1] = '\0';
@@ -3141,6 +3240,13 @@ fmark_err:
 				exit_clean(1);
 			}
 			exit_clean(0);
+		case IDX_APPLIST:
+			if (!winapp_applist_add(&params.applists, optarg))
+			{
+				DLOG_ERR("bad --applist value: %s\n", optarg);
+				exit_clean(1);
+			}
+			break;
 
 #endif
 		}
@@ -3172,10 +3278,22 @@ fmark_err:
 #endif
 	argv = NULL; argc = 0;
 
+	// do not allow intercept in no sandbox interpreter mode
+	if (params.no_sandbox)
+	{
+#ifndef __CYGWIN__
+		params.droproot=false;
+#endif
+		params.intercept=false;
+		DLOG_CONDUP("Interpreter mode : sandbox and intercept disabled\n\n");
+	}
+	// no intercept in fuzz mode
+	if (params.fuzz) params.intercept=false;
+
 	if (params.intercept)
 	{
 #ifdef __linux__
-		if (params.qnum < 0)
+		if (params.qnum == 0xFFFFFFFF)
 		{
 			DLOG_ERR("Need queue number (--qnum)\n");
 			exit_clean(1);
@@ -3222,13 +3340,31 @@ fmark_err:
 	{
 		dp = &dpl->dp;
 
-		if (params.server && dp->hostlist_auto)
+		if (dp->hostlist_auto)
 		{
-			DLOG_ERR("autohostlists not supported in server mode\n");
-			exit_clean(1);
+			if (params.server)
+			{
+				DLOG_ERR("autohostlists not supported in server mode\n");
+				exit_clean(1);
+			}
+			if (params.ctrack_disable)
+			{
+				DLOG_ERR("autohostlists not supported without conntrack\n");
+				exit_clean(1);
+			}
 		}
 
-#ifndef __CYGWIN__
+#ifdef __CYGWIN__
+		if (!LIST_EMPTY(&dp->filter_applist))
+		{
+			params.applist_present = true;
+			if (params.ctrack_disable)
+			{
+				DLOG_ERR("applist filters not supported without conntrack\n");
+				exit_clean(1);
+			}
+		}
+#else
 		if (params.droproot)
 #endif
 		{
@@ -3347,6 +3483,19 @@ fmark_err:
 		}
 	}
 #endif
+
+	bool bWarnEmpty = false;
+	LIST_FOREACH(dpl, &params.desync_profiles, next)
+	{
+		dp = &dpl->dp;
+		// profile 0 and last profile can be empty with no impact
+		if (dp->n && dp->n<desync_profile_count && dp_empty_filter(dp))
+		{
+			bWarnEmpty = true;
+			DLOG_CONDUP("WARNING ! Profile %u (%s) has empty filter. Everything after this profile is unreachable.\n",dp->n,PROFILE_NAME(dp));
+		}
+	}
+	if (bWarnEmpty) DLOG_CONDUP("\n");
 
 	if (bDry)
 	{

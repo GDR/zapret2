@@ -30,6 +30,7 @@
   - [Debugging](#debugging)
   - [Virtual machines](#virtual-machines)
   - [Sandbox](#sandbox)
+  - [Interpreter mode](#interpreter-mode)
   - [Calling Lua code](#calling-lua-code)
     - [Passing blobs](#passing-blobs)
     - [In-profile filters](#in-profile-filters)
@@ -168,6 +169,7 @@
     - [instance_cutoff_shim](#instance_cutoff_shim)
     - [cutoff_shim_check](#cutoff_shim_check)
     - [apply_arg_prefix](#apply_arg_prefix)
+    - [get_desync_instance_id](#get_desync_instance_id)
     - [apply_execution_plan](#apply_execution_plan)
     - [verdict_aggregate](#verdict_aggregate)
     - [plan_instance_execute](#plan_instance_execute)
@@ -191,6 +193,7 @@
   - [Window size replacement](#window-size-replacement)
     - [wsize](#wsize)
     - [wssize](#wssize)
+    - [wssize_fixer](#wssize_fixer)
   - [Fakes](#fakes)
     - [syndata](#syndata)
     - [tls_client_hello_clone](#tls_client_hello_clone)
@@ -645,6 +648,7 @@ General parameters for all versions - nfqws2, dvtws2, winws2.
  --dry-run                                              ; validate command-line parameters and file existence. does not check Lua script correctness!
  --comment=any_text                                     ; any text. ignored
  --intercept=0|1                                        ; allow interception. 0 - no, 1 - yes. If 0 lua-init scripts are executed then process exits. NFQUEUE is not initialized.
+ --interpreter                                          ; Lua interpreter mode. sandbox and interception disabled
  --daemon                                               ; detach from the console (daemonize)
  --chdir[=path]                                         ; change current directory. if no path specified use the executable file directory - EXEDIR
  --pidfile=<filename>                                   ; write PID to a file
@@ -744,6 +748,7 @@ Specific parameters for winws2:
  --wf-filter-lan=0|1                    ; WinDivert constructor: filter out non-global IP addresses. Default is yes.
  --wf-raw=<filter>|@<filename>          ; full WinDivert filter. Overrides the constructor.
  --wf-dup-check[=0|1]                   ; 1 (default) = do not allow duplicate winws2 instances with the same wf filter
+ --wf-priority=<int>                    ; WinDivert filter priority -30000..30000 ( by default - 0 )
  --wf-save=<filename>                   ; save the final complete WinDivert filter to a file
 LOGICAL NETWORK FILTER:
  --ssid-filter=ssid1[,ssid2,ssid3,...]  ; list of WiFi networks; interception is enabled only when connected to these, otherwise it is disabled.
@@ -874,9 +879,12 @@ On the next request, the host will be treated as if it were in the inclusion lis
 - The SIGHUP signal marks all lists for a forced reload during the processing of the next packet.
 - Each entry for a domain, IP address, or subnet must be on a new line.
 - Hostlists and ipsets support comments. Empty lines and lines starting with `#` are ignored.
-- In hostlists, subdomains are handled automatically. Wildcards (`*`) are not supported. If a domain begins with the `^` symbol, automatic subdomain matching is disabled for that specific entry.
+- In hostlists, subdomains are handled automatically. Wildcards (`*`) are not supported.
+- If a domain begins with the `^` symbol, automatic subdomain matching is disabled for that specific entry.
+- If a domain begins with the `!` symbol, it is local excemption. For example, if you need "com" but do not need "vk.com" - you write "com" and "!vk.com". Local excemptions do not spread across the lists and do not join to the opposite list type except only one case - excemption becomes exclude for autohostlist to save it's logic and prevent duplicate addition.
+- `^` and `!` prefixes can be both present in any order.
 - ipsets can include both IPv4 and IPv6 addresses and subnets.
-- In the static versions of `--ipset-ip` and `--hostlist-domains`, domains are separated by commas. The `#` and `^` symbols are also supported in static hostlists.
+- In the static versions of `--ipset-ip` and `--hostlist-domains`, domains are separated by commas. The `#`, `^` and `!` symbols are also supported in static hostlists. However there's only one static list per profile and type. Multiple `--hostlist-domains` add to the same list. Domains are unique per list - duplicate records will be discarded despite of their prefixes.
 - Gzip compression is supported for all list files.
 
 ### Autohostlist failure detector
@@ -1039,10 +1047,22 @@ This starts with the function name, followed by arguments and their values separ
 Two types of automatic substitutions are implemented on the C side:
 `%var` substitutes the value of the variable `desync.var` or `var` if the former is missing.
 `#var` substitutes the length of the variable `desync.var` or `var` if the former is missing.
+`-#var` substitutes negated length of the variable `desync.var` or `var` if the former is missing.
 Colons and the `%`, `#` symbols at the beginning can be escaped with a backslash `\`.
 3. During [timer](#timers) processing.
 
 Both `--lua-init` and `--lua-desync` can be used multiple times. Execution follows the exact order in which they are specified.
+
+## Interpreter mode
+
+The '--interpreter' mode is designed to run arbitrary Lua code without entering the sandbox.
+It automatically cancels interception - the option with interception and without a sandbox is deliberately not provided.
+Changing uid is not performed, all privileged initializations are canceled - sending raw packets is not available.
+
+The interpreter mode is provided to utilize Lua engine to run external scripts without the Lua interpreter external executable.
+It can be useful for any purpose - for example, to implement your own strategy testing scripts.
+You can use 'os.execute' to launch the engine and test tools.
+If nfqws2 is linked dynamically you can load any external Lua modules.
 
 ### Passing blobs
 
@@ -2707,6 +2727,7 @@ function pos_check_to(desync, range)
 function pos_check_range(desync, range)
 function pos_range_str(range)
 function pos_str(desync, pos)
+function pos_parse(spos)
 ```
 
 The `mode` parameter contains a single-letter string representing the counter mode: 'a', 'x', 'n', 'd', 'b', 's', or 'p'.
@@ -2718,8 +2739,9 @@ By default, these functions operate on the current direction. If the `reverse` p
 - pos_check_from - check if the current position satisfies the lower bound of the range.
 - pos_check_to - check if the current position satisfies the upper bound of the range.
 - pos_range - check if the current position satisfies the range (both lower and upper bounds).
-- pos_str - convert a position table `pos` into the standard string format `<mode><pos>`, for example, `s100`.
 - pos_range_str - convert a range table into the standard string format `<mode_from><pos_from>(-|<)<mode_to><pos_to>`, for example, `d1-p5000`.
+- pos_str - convert a position table `pos` into the standard string format `<mode><pos>`, for example, `s100`. If desync is not nil, the current position of pos.mode is taken, otherwise the position from pos.pos.
+- pos_parse - parse single position. returns table that contains `mode` and `pos` fields.
 
 ## Dissection
 
@@ -3687,6 +3709,15 @@ function apply_arg_prefix(desync)
 Performs substitution of argument values from `desync.arg` that start with `%`, `#`,  `\`.
 Multiple calls are safe but do not update desync.arg if blobs were changed.
 
+### get_desync_instance_id
+
+```
+function get_desync_instance_id(desync)
+```
+
+Returns a table containing the instance identification and its arguments from desync.
+The fields are similar to the [execution plan](#execution_plan) element, but without in-profile filters.
+
 ### apply_execution_plan
 
 ```
@@ -3917,6 +3948,38 @@ It reduces speed in any case. This is a phase-zero technique; when used with hos
 When using hostlists, it may be necessary to duplicate this in a separate profile that is activated before the hostname is identified.
 In this case, it will always be applied without checking the hostlist and will always reduce speed.
 Typical parameters: `wsize=1:scale=6`. Recommended for use only when no alternatives are available.
+
+### wssize_fixer
+
+```
+function wssize_fixer(ctx, desync)
+```
+
+- arg: [standard direction](#standard-direction)
+- arg: wsize - TCP window size.
+- arg: scale - scaling фактор. заменяется в tcp option, если есть. только уменьшение, увеличение блокируется
+- arg: forced_cutoff - a comma-separated list of payload types after which the wsize/scale replacement stops. If `wssize` needs to be applied indefinitely, you can set `forced_cutoff=no` (using a non-existent payload type that will never occur).
+- arg: cutoff - the position after which the wsize/scale replacement stops. format is compatible with [range](#in-profile-filters) single position.
+
+The function is similar to wssize with one important difference - when the cutoff condition is reached instead of calling [instance_cutoff](#instance_cutoff)
+function will increase wsize by `2**(orig_scale-scale)` times till the end of the connection. If the new value is greater than 65535, 65535 is selected.
+If the scale option was not in the SYN packet, or if your scale is no smaller than the original, [instance_cutoff](#instance_cutoff) is executed - nothing else needs to be done.
+
+This allows you to save download speed at the cost of the need to track the connection to the end and increased CPU load.
+If you use [startup scripts](#startup-scripts), you must add the port to `NFQWS2_PORTS_TCP_KEEPALIVE`.
+In the case of your own ip/nf tables rules, you must not use the connbytes filter for outgoing packets.
+On Windows, using `--wf-tcp-out` requires the `--wf-tcp-empty` option.
+In BSD, the whole tcp is already intercepted - there is nothing special to do there.
+
+It is necessary to estimate the CPU power of the device on which nfqws2 runs.
+On something weak enough you can get a slowdown with 100% CPU usage even worse than if there was no fixer.
+
+In [wssize](#wssize) it was necessary to end when some position was reached, you could use [--out-range](#in-profile-filters).
+In the case of wssize_fixer this will not work - the function must receive packets until the end of tcp.
+Therefore, the range based cutoff condition is passed as a separate parameter of the function itself.
+
+cutoff and forced_cutoff are combined in OR mode.
+By default, forced_cutoff will trigger on the first data packet. To avoid this, specify additionally "forced_cutoff=no" parameter.
 
 ## Fakes
 

@@ -62,7 +62,7 @@ typedef struct
 	t_ctrack_positions pos;
 
 	struct desync_profile *dp;		// desync profile cache
-	bool dp_search_complete;
+	char *process_name;			// Windows process basename used by profile filters
 
 	uint8_t req_retrans_counter;		// number of request retransmissions
 	bool failure_detect_finalized;
@@ -76,7 +76,6 @@ typedef struct
 	bool l7proto_discovered;
 	char *hostname;
 	bool hostname_is_ip;
-	bool hostname_discovered;
 	bool hostname_ah_check;			// should perform autohostlist checks
 
 	int lua_state;				// registry index of associated LUA object
@@ -111,6 +110,7 @@ bool ConntrackExtractConn(t_conn *c, bool bReverse, const struct dissect *dis);
 void ConntrackPoolDump(const t_conntrack *p);
 void ConntrackPoolPurge(t_conntrack *p);
 void ConntrackClearHostname(t_ctrack *track);
+void ConntrackClearLuaIfCutoff(t_ctrack *track);
 
 bool ReasmInit(t_reassemble *reasm, size_t size_requested, uint32_t seq_start);
 bool ReasmResize(t_reassemble *reasm, size_t new_size);

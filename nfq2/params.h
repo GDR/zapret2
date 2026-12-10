@@ -8,6 +8,7 @@
 #include "helpers.h"
 #include "sec.h"
 #include "timer.h"
+#include "winapp.h"
 
 #include <sys/param.h>
 #include <sys/types.h>
@@ -77,6 +78,10 @@ struct desync_profile
 #ifdef __linux__
 	uint32_t filter_mark,filter_mark_mask;
 #endif
+#ifdef __CYGWIN__
+	struct winapp_appfilter_head filter_applist;
+	bool filter_applist_neg;
+#endif
 
 	// list of pointers to ipsets
 	struct ipset_collection_head ips_collection, ips_collection_exclude;
@@ -100,6 +105,15 @@ struct desync_profile
 	bool b_hostlist_auto_retrans_maxseq, b_hostlist_auto_incoming_maxseq, b_hostlist_auto_retrans_reset;
 	bool b_hostlist_auto_udp_out, b_hostlist_auto_udp_in;
 	bool b_filter_l3, b_filter_l7;
+#ifdef HAS_FILTER_SSID
+	bool b_filter_ssid_neg;
+#endif
+#ifdef __CYGWIN__
+	bool b_filter_applist_neg;
+#endif
+#ifdef __linux__
+	bool b_filter_mark;
+#endif
 };
 #define PROFILE_NAME(dp) ((dp)->name ? (dp)->name : "noname")
 
@@ -119,11 +133,13 @@ struct desync_profile_list *dp_list_search_name(struct desync_profile_list_head 
 void dp_entry_destroy(struct desync_profile_list *entry);
 void dp_list_destroy(struct desync_profile_list_head *head);
 bool dp_list_have_autohostlist(struct desync_profile_list_head *head);
+bool dp_empty_filter(const struct desync_profile *dp);
 void dp_init(struct desync_profile *dp);
 bool dp_fake_defaults(struct desync_profile *dp);
 void dp_clear(struct desync_profile *dp);
 
-#define WINDIVERT_MAX 65536
+// WINDIVERT_FILTER_MAXLEN=256 (tokens) . even with the longest expressions total length will not exceed 16K. only additional whitespaces can exceed 16K
+#define WINDIVERT_MAX 16384
 #define WINDIVERT_PORTFILTER_MAX 4096
 
 struct params_s
@@ -137,11 +153,11 @@ struct params_s
 	char debug_logfile[PATH_MAX];
 	bool debug;
 
-	bool daemon, intercept;
+	bool daemon, intercept, no_sandbox;
 	unsigned int fuzz;
 
 #ifdef __linux__
-	int qnum;
+	unsigned int qnum;
 #elif defined(BSD)
 	uint16_t port; // divert port
 #endif
@@ -160,6 +176,7 @@ struct params_s
 	char *wf_pf_tcp_src_out, *wf_pf_tcp_dst_out, *wf_pf_udp_src_out, *wf_pf_udp_dst_out;
 	char *wf_icf_in, *wf_icf_out, *wf_ipf_in, *wf_ipf_out;
 	char *wf_raw_filter;
+	int16_t wf_priority;
 #else
 	bool droproot;
 	char *user;
@@ -187,6 +204,11 @@ struct params_s
 	bool filter_ssid_present;
 #endif
 
+#ifdef __CYGWIN__
+	struct winapp_applist *applists;
+	bool applist_present;
+#endif
+
 	bool cache_hostname;
 	unsigned int ipcache_lifetime;
 	ip_cache ipcache;
@@ -202,6 +224,7 @@ struct params_s
 
 	uint64_t lua_gc;
 	int ref_desync_ctx; // desync ctx userdata registry ref
+	struct s_lua_desync_context *desync_ctx_singleton;
 	lua_State *L;
 };
 

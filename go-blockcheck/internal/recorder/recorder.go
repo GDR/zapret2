@@ -71,6 +71,7 @@ func (r *Recorder) WriteHeader(cfg *config.Config) {
 	fmt.Fprintf(r.w, "# zapret2 go-blockcheck\n")
 	fmt.Fprintf(r.w, "# started:    %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(r.w, "# domains:    %s\n", strings.Join(cfg.Domains, " "))
+	fmt.Fprintf(r.w, "# domain mode: round-robin per attempt\n")
 	fmt.Fprintf(r.w, "# ip versions: %s\n", strings.Join(ipvs, " "))
 	fmt.Fprintf(r.w, "# suite:      %s\n", cfg.TestSuite)
 	fmt.Fprintf(r.w, "# protocols:  %s\n", strings.Join(protos, " "))

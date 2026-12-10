@@ -66,7 +66,7 @@ func TestSimulatedStandardAndExtendedRaceFree(t *testing.T) {
 	}()
 	defer bus.Close()
 
-	rep := report.NewCollector(2)
+	rep := report.NewCollector(1)
 	pool := worker.NewPool(cfg, dns.NewResolver(false, "", nil, 0), probe.NewNativeProber(cfg), rep, bus, cfg.Workers)
 
 	rc := &RunContext{
@@ -75,10 +75,10 @@ func TestSimulatedStandardAndExtendedRaceFree(t *testing.T) {
 		Bus:   bus,
 		State: &State{},
 		Target: worker.Target{
-			Domain: "example.com",
-			IPv:    4,
-			Kind:   probe.KindHTTPSTLS13,
-			Port:   443,
+			Domains: []string{"example.com"},
+			IPv:     4,
+			Kind:    probe.KindHTTPSTLS13,
+			Port:    443,
 		},
 	}
 

@@ -68,7 +68,7 @@ func (rc *RunContext) RunModule(ctx context.Context, name string, fn func(contex
 	rc.Target.Module = name
 	rc.Bus.Emit(events.Event{
 		Kind:     events.KindModule,
-		Domain:   rc.Target.Domain,
+		Domain:   strings.Join(rc.Target.Domains, ","),
 		IPv:      rc.Target.IPv,
 		TestName: string(rc.Target.Kind),
 		Module:   name,

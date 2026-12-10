@@ -36,7 +36,7 @@ func New(cfg *config.Config, bus *events.Bus) *Runner {
 		Bus:      bus,
 		Resolver: dns.NewResolver(cfg.SecureDNS, cfg.DOHServer, cfg.DOHServers, cfg.CurlMaxTimeDOH),
 		Prober:   probe.NewNativeProber(cfg),
-		Report:   report.NewCollector(len(cfg.Domains)),
+		Report:   report.NewCollector(1),
 		Progress: events.NewProgress(bus),
 	}
 }
@@ -51,7 +51,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			Summary:     r.Report.Summary(),
 			Common:      r.Report.Common(),
 			Coverage:    r.Report.Coverage(),
-			DomainCount: len(r.Cfg.Domains),
+			DomainCount: 1,
 			ScanLevel:   string(r.Cfg.ScanLevel),
 		})
 		r.Bus.Emit(events.Event{Kind: events.KindDone, Err: runErr})
@@ -128,54 +128,60 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	extraLua := strategy.ExtraLuaForSuite(r.Cfg)
 
-	// 4. Main scan loop: Domain -> IPv -> Protocols
-	for _, dom := range r.Cfg.Domains {
-		for _, ipv := range r.Cfg.IPVs {
-			if ctx.Err() != nil {
-				runErr = ctx.Err()
-				return runErr
-			}
+	// 4. Main scan loop: IPv -> Protocols. Selected domains form a pool that is
+	// rotated round-robin across strategy attempts instead of scanned separately.
+	for _, ipv := range r.Cfg.IPVs {
+		if ctx.Err() != nil {
+			runErr = ctx.Err()
+			return runErr
+		}
 
+		if !r.Cfg.SkipIPBlock && !r.Cfg.Simulate {
 			if r.Cfg.EnableHTTP {
-				if !r.Cfg.SkipIPBlock && !r.Cfg.Simulate {
+				for _, dom := range r.Cfg.Domains {
 					r.checkPortBlock(ctx, ipv, dom, r.Cfg.HTTPPort)
 				}
-				r.checkDomainProto(ctx, ipv, dom, probe.KindHTTP, r.Cfg.HTTPPort, "tcp", extraLua)
 			}
-			if (r.Cfg.EnableHTTPSTLS12 || r.Cfg.EnableHTTPSTLS13) && !r.Cfg.SkipIPBlock && !r.Cfg.Simulate {
-				r.checkPortBlock(ctx, ipv, dom, r.Cfg.HTTPSPort)
+			if r.Cfg.EnableHTTPSTLS12 || r.Cfg.EnableHTTPSTLS13 {
+				for _, dom := range r.Cfg.Domains {
+					r.checkPortBlock(ctx, ipv, dom, r.Cfg.HTTPSPort)
+				}
 			}
-			if r.Cfg.EnableHTTPSTLS12 {
-				r.checkDomainProto(ctx, ipv, dom, probe.KindHTTPSTLS12, r.Cfg.HTTPSPort, "tcp", extraLua)
-			}
-			if r.Cfg.EnableHTTPSTLS13 {
-				r.checkDomainProto(ctx, ipv, dom, probe.KindHTTPSTLS13, r.Cfg.HTTPSPort, "tcp", extraLua)
-			}
-			if r.Cfg.EnableHTTP3 {
-				r.checkDomainProto(ctx, ipv, dom, probe.KindHTTP3, r.Cfg.QUICPort, "udp", extraLua)
-			}
+		}
+
+		if r.Cfg.EnableHTTP {
+			r.checkKind(ctx, ipv, probe.KindHTTP, r.Cfg.HTTPPort, "tcp", extraLua)
+		}
+		if r.Cfg.EnableHTTPSTLS12 {
+			r.checkKind(ctx, ipv, probe.KindHTTPSTLS12, r.Cfg.HTTPSPort, "tcp", extraLua)
+		}
+		if r.Cfg.EnableHTTPSTLS13 {
+			r.checkKind(ctx, ipv, probe.KindHTTPSTLS13, r.Cfg.HTTPSPort, "tcp", extraLua)
+		}
+		if r.Cfg.EnableHTTP3 {
+			r.checkKind(ctx, ipv, probe.KindHTTP3, r.Cfg.QUICPort, "udp", extraLua)
 		}
 	}
 
 	return nil
 }
 
-// countModules returns the number of strategy modules planned for all targets.
+// countModules returns the number of strategy modules planned for all protocol targets.
 func (r *Runner) countModules() int {
-	perTarget := 0
+	perIP := 0
 	if r.Cfg.EnableHTTP {
-		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTP)
+		perIP += strategy.ModuleCount(r.Cfg, probe.KindHTTP)
 	}
 	if r.Cfg.EnableHTTPSTLS12 {
-		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS12)
+		perIP += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS12)
 	}
 	if r.Cfg.EnableHTTPSTLS13 {
-		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS13)
+		perIP += strategy.ModuleCount(r.Cfg, probe.KindHTTPSTLS13)
 	}
 	if r.Cfg.EnableHTTP3 {
-		perTarget += strategy.ModuleCount(r.Cfg, probe.KindHTTP3)
+		perIP += strategy.ModuleCount(r.Cfg, probe.KindHTTP3)
 	}
-	return perTarget * len(r.Cfg.Domains) * len(r.Cfg.IPVs)
+	return perIP * len(r.Cfg.IPVs)
 }
 
 // Cleanup ensures firewall rules are removed on normal exit or signal interruption.
@@ -229,7 +235,52 @@ func (r *Runner) checkIPBlock(ctx context.Context, ipv int, dom string, kind pro
 	}
 }
 
-func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind probe.TestKind, port int, proto string, extraLua []string) {
+// prepareDomains runs the no-bypass prolog for every selected domain and returns
+// the pool that actually needs DPI bypass testing for this protocol.
+func (r *Runner) prepareDomains(ctx context.Context, ipv int, kind probe.TestKind, port int, proto, testWithIPv string) []string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if r.Cfg.Simulate {
+		return append([]string(nil), r.Cfg.Domains...)
+	}
+
+	r.Bus.Info("- checking without DPI bypass (round-robin domain pool)")
+	var usable []string
+	for _, dom := range r.Cfg.Domains {
+		if ctx.Err() != nil {
+			return nil
+		}
+		ip, err := r.Resolver.ResolveOne(ctx, ipv, dom)
+		var res probe.Result
+		if err != nil {
+			res = probe.Result{OK: false, Code: 6, Message: err.Error()}
+		} else {
+			res = r.Prober.Probe(ctx, probe.Request{Kind: kind, IPv: ipv, Domain: dom, Port: port, SubstIP: ip})
+		}
+		if res.OK {
+			r.Bus.Info(fmt.Sprintf("%s: !!!!! AVAILABLE without bypass !!!!!", dom))
+			r.Report.Append(dom, testWithIPv, "working without bypass")
+			if r.Cfg.ScanLevel != config.ScanForce {
+				continue
+			}
+		} else {
+			r.Bus.Info(fmt.Sprintf("%s: UNAVAILABLE code=%d %s", dom, res.Code, res.Message))
+			if !probe.HasReasonToContinue(res.Code) {
+				r.Report.Append(dom, testWithIPv, "test aborted, no reason to continue. code "+probe.TranslateCode(res.Code))
+				continue
+			}
+		}
+
+		if proto == "tcp" && !r.Cfg.SkipIPBlock {
+			r.checkIPBlock(ctx, ipv, dom, kind, port)
+		}
+		usable = append(usable, dom)
+	}
+	return usable
+}
+
+func (r *Runner) checkKind(ctx context.Context, ipv int, kind probe.TestKind, port int, proto string, extraLua []string) {
 	steps := strategy.ModuleCount(r.Cfg, kind)
 	var rc *strategy.RunContext
 	defer func() {
@@ -245,35 +296,14 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 		return
 	}
 	testWithIPv := fmt.Sprintf("%s ipv%d", kind, ipv)
-	r.Bus.Phase(fmt.Sprintf("%s %s", testWithIPv, dom))
+	r.Bus.Phase(fmt.Sprintf("%s (round-robin domains)", testWithIPv))
 
-	// Prolog: test without DPI bypass
-	if !r.Cfg.Simulate {
-		r.Bus.Info("- checking without DPI bypass")
-		ip, err := r.Resolver.ResolveOne(ctx, ipv, dom)
-		var res probe.Result
-		if err != nil {
-			res = probe.Result{OK: false, Code: 6, Message: err.Error()}
-		} else {
-			res = r.Prober.Probe(ctx, probe.Request{Kind: kind, IPv: ipv, Domain: dom, Port: port, SubstIP: ip})
+	domains := r.prepareDomains(ctx, ipv, kind, port, proto, testWithIPv)
+	if len(domains) == 0 {
+		if ctx.Err() == nil {
+			r.Bus.Info(fmt.Sprintf("%s: no domains require DPI bypass testing", testWithIPv))
 		}
-		if res.OK {
-			r.Bus.Info("!!!!! AVAILABLE without bypass !!!!!")
-			r.Report.Append(dom, testWithIPv, "working without bypass")
-			if r.Cfg.ScanLevel != config.ScanForce {
-				return
-			}
-		} else {
-			r.Bus.Info(fmt.Sprintf("UNAVAILABLE code=%d %s", res.Code, res.Message))
-			if !probe.HasReasonToContinue(res.Code) {
-				r.Report.Append(dom, testWithIPv, "test aborted, no reason to continue. code "+probe.TranslateCode(res.Code))
-				return
-			}
-		}
-
-		if proto == "tcp" && !r.Cfg.SkipIPBlock {
-			r.checkIPBlock(ctx, ipv, dom, kind, port)
-		}
+		return
 	}
 
 	if r.Cfg.SkipPKTWS {
@@ -286,14 +316,26 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 		effWorkers = 1
 	}
 
-	// Prepare firewall redirection
+	// Prepare firewall redirection for the union of all pool domains.
 	if !r.Cfg.Simulate && r.FW != nil {
-		ips, err := r.Resolver.ResolveAll(ctx, ipv, dom)
-		if err != nil || len(ips) == 0 {
-			r.Bus.Warn(fmt.Sprintf("cannot resolve %s for ipv%d: %v", dom, ipv, err))
+		var ips []string
+		var usable []string
+		for _, dom := range domains {
+			domIPs, err := r.Resolver.ResolveAll(ctx, ipv, dom)
+			if err != nil || len(domIPs) == 0 {
+				r.Bus.Warn(fmt.Sprintf("cannot resolve %s for ipv%d: %v", dom, ipv, err))
+				continue
+			}
+			usable = append(usable, dom)
+			ips = append(ips, domIPs...)
+		}
+		if len(usable) == 0 {
 			return
 		}
-		r.Bus.Info(fmt.Sprintf("preparing nfqws2 redirection (%s, workers=%d)", r.FW.Name(), effWorkers))
+		domains = usable
+		ips = dedupeStrings(ips)
+
+		r.Bus.Info(fmt.Sprintf("preparing nfqws2 redirection (%s, workers=%d, %d domain(s))", r.FW.Name(), effWorkers, len(domains)))
 		if proto == "tcp" {
 			if err := r.FW.PrepareTCP(ipv, port, ips, r.Cfg.BaseQNum, effWorkers); err != nil {
 				r.Bus.Warn("firewall prepare failed: " + err.Error())
@@ -323,7 +365,7 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 		Progress: r.Progress,
 		State:    &strategy.State{},
 		Target: worker.Target{
-			Domain:        dom,
+			Domains:       domains,
 			IPv:           ipv,
 			Kind:          kind,
 			Port:          port,
@@ -334,10 +376,24 @@ func (r *Runner) checkDomainProto(ctx context.Context, ipv int, dom string, kind
 
 	strategy.RunSuite(ctx, rc)
 
+	poolLabel := strings.Join(domains, "+")
 	if rc.FirstWin != "" {
-		r.Bus.Info(fmt.Sprintf("!!!!! %s: working strategy found for ipv%d %s : nfqws2 %s !!!!!", kind, ipv, dom, rc.FirstWin))
+		r.Bus.Info(fmt.Sprintf("!!!!! %s: working strategy found for ipv%d [%s] : nfqws2 %s !!!!!", kind, ipv, poolLabel, rc.FirstWin))
 	} else if ctx.Err() == nil {
-		r.Bus.Info(fmt.Sprintf("%s: nfqws2 strategy for ipv%d %s not found", kind, ipv, dom))
-		r.Report.Append(dom, testWithIPv, "nfqws2 not working")
+		r.Bus.Info(fmt.Sprintf("%s: nfqws2 strategy for ipv%d [%s] not found", kind, ipv, poolLabel))
+		r.Report.Append(poolLabel, testWithIPv, "nfqws2 not working")
 	}
+}
+
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }

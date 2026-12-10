@@ -27,7 +27,7 @@ func main() {
 	cfg := config.DefaultConfig()
 
 	var (
-		fDomains   = flag.String("domains", strings.Join(cfg.Domains, " "), "space-separated domain(s) to test (URIs supported)")
+		fDomains   = flag.String("domains", strings.Join(cfg.Domains, " "), "space-separated domain pool rotated round-robin (URIs supported)")
 		fIPVs      = flag.String("ipvs", formatIPVs(cfg.IPVs), "IP protocol versions: 4, 6, or 46")
 		fTest      = flag.String("test", cfg.TestSuite, "test suite: standard, extended, custom")
 		fScanLevel = flag.String("scanlevel", string(cfg.ScanLevel), "scan level: veryquick, quick, standard, force")

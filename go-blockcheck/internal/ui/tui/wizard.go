@@ -335,7 +335,7 @@ func (m wizardModel) View() string {
 		return styleMuted.Render("[ ] disabled")
 	}
 
-	row(fieldDomains, "Domain(s):", m.domInput.View())
+	row(fieldDomains, "Domain pool:", m.domInput.View())
 	selected := m.selectedDomains()
 	for i, d := range m.domainList() {
 		cursor := "  "
@@ -368,6 +368,8 @@ func (m wizardModel) View() string {
 	}
 	b.WriteString("  " + btn + "\n\n")
 	b.WriteString(styleMuted.Render("type to add a domain • space toggles list • tab/↑/↓ navigate • enter confirm • esc quit"))
+	b.WriteString("\n")
+	b.WriteString(styleMuted.Render("selected domains rotate A→B→C per probe (and across repeats/workers), not scanned separately"))
 	return styleHeaderBox.Render(b.String()) + "\n"
 }
 

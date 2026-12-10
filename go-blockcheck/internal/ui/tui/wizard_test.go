@@ -47,6 +47,30 @@ func TestToggleDomain(t *testing.T) {
 	}
 }
 
+func TestCustomDomains(t *testing.T) {
+	ti := textinput.New()
+	ti.SetValue("a.com custom.com")
+	m := &wizardModel{
+		domInput:      ti,
+		domainChoices: []string{"a.com"},
+	}
+
+	list := m.domainList()
+	if len(list) != 2 || list[0] != "a.com" || list[1] != "custom.com" {
+		t.Fatalf("domainList = %v", list)
+	}
+
+	// Typed domains survive after being toggled off once committed.
+	m.commitDomainInput()
+	m.toggleDomain(1)
+	if got := m.domInput.Value(); got != "a.com" {
+		t.Fatalf("input after toggle = %q", got)
+	}
+	if list := m.domainList(); len(list) != 2 || list[1] != "custom.com" {
+		t.Fatalf("committed list = %v", list)
+	}
+}
+
 func TestBuildDomainChoicesDedup(t *testing.T) {
 	got := buildDomainChoices([]string{"a.com", "b.com"}, []string{"b.com", "c.com", " a.com "})
 	want := []string{"a.com", "b.com", "c.com"}

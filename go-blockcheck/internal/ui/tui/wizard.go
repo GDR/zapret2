@@ -112,16 +112,16 @@ func (m wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancelled = true
 			return m, tea.Quit
 		case "shift+tab":
-			m.focus = (m.focus - 1 + fieldCount) % fieldCount
+			m.moveFocus(-1)
 			return m, m.syncFocus()
 		case "tab":
-			m.focus = (m.focus + 1) % fieldCount
+			m.moveFocus(1)
 			return m, m.syncFocus()
 		case "up":
 			if m.focus == fieldDomains {
 				m.moveDomainCursor(-1)
 			} else {
-				m.focus = (m.focus - 1 + fieldCount) % fieldCount
+				m.moveFocus(-1)
 				return m, m.syncFocus()
 			}
 			return m, nil
@@ -129,7 +129,7 @@ func (m wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.focus == fieldDomains {
 				m.moveDomainCursor(1)
 			} else {
-				m.focus = (m.focus + 1) % fieldCount
+				m.moveFocus(1)
 				return m, m.syncFocus()
 			}
 			return m, nil
@@ -152,10 +152,11 @@ func (m wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "enter":
 			if m.focus == fieldStart {
+				m.commitDomainInput()
 				m.confirmed = true
 				return m, tea.Quit
 			}
-			m.focus = (m.focus + 1) % fieldCount
+			m.moveFocus(1)
 			return m, m.syncFocus()
 		}
 	}
@@ -176,19 +177,58 @@ func (m *wizardModel) syncFocus() tea.Cmd {
 	return nil
 }
 
+// moveFocus commits any custom domains typed into the input, then changes the focused field.
+func (m *wizardModel) moveFocus(delta int) {
+	m.commitDomainInput()
+	m.focus = (m.focus + wizardField(delta) + fieldCount) % fieldCount
+}
+
+// domainList is the persistent choice list plus any domains currently typed in the input.
+func (m wizardModel) domainList() []string {
+	list := append([]string(nil), m.domainChoices...)
+	seen := make(map[string]bool, len(list))
+	for _, d := range list {
+		seen[d] = true
+	}
+	for _, d := range strings.Fields(m.domInput.Value()) {
+		if !seen[d] {
+			list = append(list, d)
+			seen[d] = true
+		}
+	}
+	return list
+}
+
+// commitDomainInput remembers custom domains from the input so they stay in the list
+// (and remain toggleable) even when later deselected.
+func (m *wizardModel) commitDomainInput() {
+	seen := make(map[string]bool, len(m.domainChoices))
+	for _, d := range m.domainChoices {
+		seen[d] = true
+	}
+	for _, d := range strings.Fields(m.domInput.Value()) {
+		if !seen[d] {
+			m.domainChoices = append(m.domainChoices, d)
+			seen[d] = true
+		}
+	}
+}
+
 func (m *wizardModel) moveDomainCursor(delta int) {
-	if len(m.domainChoices) == 0 {
+	list := m.domainList()
+	if len(list) == 0 {
 		return
 	}
-	m.domainCursor = (m.domainCursor + delta + len(m.domainChoices)) % len(m.domainChoices)
+	m.domainCursor = (m.domainCursor + delta + len(list)) % len(list)
 }
 
 // toggleDomain adds or removes the highlighted domain from the free-form input.
 func (m *wizardModel) toggleDomain(idx int) {
-	if idx < 0 || idx >= len(m.domainChoices) {
+	list := m.domainList()
+	if idx < 0 || idx >= len(list) {
 		return
 	}
-	target := m.domainChoices[idx]
+	target := list[idx]
 	fields := strings.Fields(m.domInput.Value())
 	out := make([]string, 0, len(fields)+1)
 	found := false
@@ -297,7 +337,7 @@ func (m wizardModel) View() string {
 
 	row(fieldDomains, "Domain(s):", m.domInput.View())
 	selected := m.selectedDomains()
-	for i, d := range m.domainChoices {
+	for i, d := range m.domainList() {
 		cursor := "  "
 		if m.focus == fieldDomains && i == m.domainCursor {
 			cursor = "> "

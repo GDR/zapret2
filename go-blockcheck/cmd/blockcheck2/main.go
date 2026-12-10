@@ -54,7 +54,8 @@ func main() {
 		fSkipPKTWS = flag.Bool("skip-pktws", cfg.SkipPKTWS, "skip nfqws2 / firewall strategy tests")
 		fSimulate  = flag.Bool("simulate", cfg.Simulate, "simulate strategy tests without root, firewall, or network")
 		fSimRate   = flag.Int("sim-rate", cfg.SimSuccessRate, "simulated strategy success rate (0-100)")
-		fOut       = flag.String("out", "", "result file path (default: blockcheck2-results/blockcheck2-<timestamp>.log)")
+		fOut       = flag.String("out", "", "live log path (default: blockcheck2-results/blockcheck2-<timestamp>.log)")
+		fReport    = flag.String("report", "", "final summary report path (default: <log>.report.txt)")
 	)
 	flag.Parse()
 
@@ -144,13 +145,17 @@ func main() {
 	if outPath == "" {
 		outPath = defaultResultPath()
 	}
-	rec, recErr := recorder.New(outPath)
+	reportPath := *fReport
+	if reportPath == "" {
+		reportPath = recorder.ReportPathFor(outPath)
+	}
+	rec, recErr := recorder.New(outPath, reportPath)
 	if recErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: results will not be saved: %v\n", recErr)
 	} else {
 		rec.WriteHeader(cfg)
 		bus.AddSink(rec.Record)
-		fmt.Fprintf(os.Stderr, "results: %s\n", rec.Path())
+		fmt.Fprintf(os.Stderr, "log:    %s\nreport: %s\n", rec.Path(), rec.ReportPath())
 		defer rec.Close()
 	}
 
@@ -189,7 +194,7 @@ func printResultPath(rec *recorder.Recorder) {
 	if rec == nil {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "\nresults saved to %s\n", rec.Path())
+	fmt.Fprintf(os.Stderr, "\nlog saved to    %s\nreport saved to %s\n", rec.Path(), rec.ReportPath())
 }
 
 // defaultResultPath builds a per-run result file next to the working directory,
